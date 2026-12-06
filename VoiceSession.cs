@@ -57,6 +57,12 @@ namespace BigButton
         }
         readonly List<Dictionary<string, object>> conversationHistory = new List<Dictionary<string, object>>();
 
+        CancellationTokenSource conversationTurn;
+        System.Windows.Threading.DispatcherTimer conversationTimer;
+        string pendingSpeech = "";
+        DateTime lastSpeech;
+        bool conversationSpeaking;
+
         async Task BeginConversation()
         {
             if (conversation != null) return;
@@ -75,46 +81,102 @@ namespace BigButton
             var session = new CancellationTokenSource();
             conversation = session;
             conversationBusy = false;
+            conversationSpeaking = false;
+            pendingSpeech = "";
             try
             {
                 await portable.StopAsync();
-                status.Text = "Здравствуйте! Я Гоша. Слушаю вас.";
-                await SpeakAsync(status.Text, session.Token);
+                if (conversation != session) return;
                 await ListenConversation(session);
+                if (conversation != session) return;
+                conversationBusy = true;
+                conversationSpeaking = true;
+                var greeting = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+                conversationTurn = greeting;
+                try { await SpeakAsync("Здравствуйте! Я Гоша. Слушаю вас.", greeting.Token); }
+                catch (OperationCanceledException) { }
+                finally
+                {
+                    if (conversationTurn == greeting) conversationTurn = null;
+                    greeting.Dispose();
+                    if (conversation == session)
+                    {
+                        conversationSpeaking = false;
+                        conversationBusy = false;
+                        status.Text = "Я слушаю...";
+                    }
+                }
             }
             catch (OperationCanceledException) { }
-            catch { EndConversation(); status.Text = "Не удалось запустить микрофон."; }
+            catch { if (conversation == session) { EndConversation(); status.Text = "Не удалось запустить микрофон."; } }
         }
 
         async Task ListenConversation(CancellationTokenSource session)
         {
             if (conversation != session) return;
-            conversationBusy = false;
             status.Text = "Я слушаю...";
             Action<string, float> recognized = (words, confidence) => Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (conversation == session && !conversationBusy && confidence >= .60f) ConversationSpeech(session, words);
+                if (conversation == session && confidence >= .60f) QueueConversationSpeech(session, words);
             }));
             Action failed = () => Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (conversation == session && !conversationBusy) { EndConversation(); status.Text = "Микрофон недоступен."; }
+                if (conversation == session) { EndConversation(); status.Text = "Микрофон недоступен."; }
             }));
-            if (portable.Available) await portable.StartAsync(recognized, failed);
-            else if (!fallbackSpeech.Start(recognized, failed)) { EndConversation(); status.Text = "Микрофон недоступен."; }
+            Action activity = () => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (conversation == session && !conversationSpeaking) lastSpeech = DateTime.UtcNow;
+            }));
+            if (portable.Available) await portable.StartAsync(recognized, failed, activity);
+            else if (!fallbackSpeech.Start(recognized, failed)) { EndConversation(); status.Text = "Микрофон недоступен."; return; }
+            if (conversation != session) return;
+            conversationTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+            conversationTimer.Tick += (s,e) =>
+            {
+                if (conversation != session || conversationBusy || pendingSpeech.Length == 0) return;
+                if ((DateTime.UtcNow - lastSpeech).TotalMilliseconds < 2200) return;
+                string phrase = pendingSpeech;
+                pendingSpeech = "";
+                ConversationSpeech(session, phrase);
+            };
+            conversationTimer.Start();
         }
 
-        async void ConversationSpeech(CancellationTokenSource session, string words)
+        void QueueConversationSpeech(CancellationTokenSource session, string words)
         {
-            string phrase = (words ?? "").Trim().TrimEnd('.', '!', '?').Trim();
-            if (phrase.Length < 2 || conversation != session || conversationBusy) return;
-            if (String.Equals(phrase, "стоп", StringComparison.OrdinalIgnoreCase) || String.Equals(phrase, "остановись", StringComparison.OrdinalIgnoreCase))
-            { EndConversation(); StopMcp(); status.Text = "Разговор остановлен."; return; }
+            string phrase = (words ?? "").Trim().TrimEnd('.', '!', '?', ',').Trim();
+            if (phrase.Length < 2 || conversation != session) return;
+            string command = phrase.ToLowerInvariant();
+            if (command == "гоша стоп" || (!conversationSpeaking && (command == "стоп" || command == "остановись")))
+            {
+                EndConversation(); StopMcp(); CloseHint(); status.Text = "Разговор остановлен."; return;
+            }
+            if (command == "гоша подожди" || command == "гоша остановись" || (conversationSpeaking && command == "гоша"))
+            {
+                pendingSpeech = "";
+                if (conversationTurn != null) conversationTurn.Cancel();
+                status.Text = "Я слушаю...";
+                return;
+            }
+            // With loudspeakers and no acoustic echo cancellation, do not interpret
+            // the assistant's own voice as a new task. Explicit name/stop can interrupt.
+            if (conversationSpeaking) return;
+            if (conversationBusy && conversationTurn != null) conversationTurn.Cancel();
+            if (pendingSpeech.Length + phrase.Length > 4000) return;
+            pendingSpeech = (pendingSpeech + " " + phrase).Trim();
+            lastSpeech = DateTime.UtcNow;
+            status.Text = "Я слушаю...\n" + pendingSpeech;
+        }
+
+        async void ConversationSpeech(CancellationTokenSource session, string phrase)
+        {
+            if (conversation != session || conversationBusy) return;
             conversationBusy = true;
-            var token = session.Token;
+            var turn = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+            conversationTurn = turn;
+            var token = turn.Token;
             try
             {
-                await portable.StopAsync();
-                fallbackSpeech.Stop();
                 status.Text = "Вы: " + phrase + "\nДумаю...";
                 var request = new List<Dictionary<string, object>>(conversationHistory);
                 request.Add(new Dictionary<string, object> { {"role", "user"}, {"content", phrase} });
@@ -122,26 +184,37 @@ namespace BigButton
                 string failure = null;
                 try { answer = GeminiConfigured ? await GeminiConverseAsync(request, token) : await plan.ConverseAsync(request, token); }
                 catch (PlanException ex) { failure = ex.Message; }
-                if (failure != null)
-                {
-                    if (conversation != session) return;
-                    status.Text = failure;
-                    await SpeakAsync(failure, token);
-                    if (conversation == session) { EndConversation(); StopMcp(); }
-                    return;
-                }
+                token.ThrowIfCancellationRequested();
                 if (conversation != session) return;
+                if (failure != null) answer = failure;
                 conversationHistory.Add(request[request.Count - 1]);
                 conversationHistory.Add(new Dictionary<string, object> { {"role", "assistant"}, {"content", answer} });
                 while (conversationHistory.Count > 20) conversationHistory.RemoveRange(0, 2);
                 status.Text = answer;
+                conversationSpeaking = true;
                 await SpeakAsync(answer, token);
-                await ListenConversation(session);
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException)
+            {
+                if (conversation == session && !turn.IsCancellationRequested)
+                    status.Text = "Время ответа истекло. Скажите, продолжать ли.";
+            }
             catch
             {
-                if (conversation == session) { EndConversation(); status.Text = "Не удалось продолжить разговор."; }
+                if (conversation == session) status.Text = "Не удалось продолжить разговор. Попробуйте ещё раз.";
+            }
+            finally
+            {
+                if (conversationTurn == turn) conversationTurn = null;
+                turn.Dispose();
+                if (conversation == session)
+                {
+                    conversationSpeaking = false;
+                    conversationBusy = false;
+                    lastSpeech = DateTime.UtcNow;
+                    if (pendingSpeech.Length > 0) status.Text = "Я слушаю...\n" + pendingSpeech;
+                    else status.Text = "Я слушаю...";
+                }
             }
         }
 
@@ -150,6 +223,10 @@ namespace BigButton
             var session = conversation;
             conversation = null;
             conversationBusy = false;
+            conversationSpeaking = false;
+            pendingSpeech = "";
+            if (conversationTimer != null) { conversationTimer.Stop(); conversationTimer = null; }
+            if (conversationTurn != null) conversationTurn.Cancel();
             conversationHistory.Clear();
             if (session != null) { session.Cancel(); session.Dispose(); StopInput(); }
         }
