@@ -111,6 +111,7 @@ namespace BigButton
                 return;
             }
             conversationHistory.Clear();
+            lastDesktopDraft = ""; lastDesktopDraftStatus = "";
             GoshaDiagnostics.Write("conversation_start", new { provider = GeminiConfigured ? "Gemini" : "ChatGPT", vision = GeminiVision.Enabled });
             var session = new CancellationTokenSource();
             conversation = session;
@@ -154,7 +155,9 @@ namespace BigButton
             {
                 if (conversation != session) return;
                 bool echo = IsSpeechEcho(words);
-                bool accepted = confidence >= .60f && !echo;
+                string recognizedCommand = EchoNormalize(words);
+                bool stopCommand = recognizedCommand == "гоша стоп" || recognizedCommand == "гоша подожди" || recognizedCommand == "гоша остановись";
+                bool accepted = confidence >= .60f && !echo && ((!conversationSpeaking && DateTime.UtcNow > echoUntil) || stopCommand);
                 bool uncertain = confidence < .60f && !echo && !conversationSpeaking &&
                     !conversationBusy && DateTime.UtcNow > echoUntil && !String.IsNullOrWhiteSpace(words);
                 GoshaDiagnostics.Write("recognition", new { text = words, confidence = confidence, speaking = conversationSpeaking, echo = echo, accepted = accepted, uncertain = uncertain });
@@ -435,6 +438,7 @@ namespace BigButton
         {
             GoshaDiagnostics.Write("speech_output", new { text = words });
             lastSpoken = words;
+            portable.ResetRecognition();
             echoUntil = DateTime.UtcNow.AddSeconds(3);
             try
             {
@@ -443,7 +447,23 @@ namespace BigButton
             else if (fallbackSpeech.HasVoice)
                 await fallbackSpeech.SpeakToEndAsync(words, token);
             }
-            finally { echoUntil = DateTime.UtcNow.AddMilliseconds(1200); }
+            finally
+            {
+                echoUntil = DateTime.UtcNow.AddMilliseconds(1000);
+                portable.ResetRecognition();
+                // Clear any decoder state accumulated during the speaker tail.
+                awaitResetRecognition();
+            }
+        }
+
+        async void awaitResetRecognition()
+        {
+            var session = conversation;
+            if (session == null) return;
+            DateTime boundary = echoUntil;
+            await Task.Delay(1000);
+            if (conversation == session && echoUntil == boundary && !conversationSpeaking)
+                portable.ResetRecognition();
         }
 
         void StopInput()
