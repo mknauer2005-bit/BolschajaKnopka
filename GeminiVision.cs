@@ -30,7 +30,7 @@ namespace BigButton
         {
             public string Base64;
             public int Width, Height;
-            public string Id;
+            public string Id, Application;
             public IntPtr Window;
             public uint ProcessId;
             public System.Windows.Rect WindowBounds;
@@ -152,21 +152,54 @@ namespace BigButton
                 System.Linq.Enumerable.Any(text, c => Char.IsControl(c) && c != '\r' && c != '\n' && c != '\t'))
                 return new ToolResult(false, new { reason = "Текст слишком длинный, конфиденциальный или содержит управляющие символы." });
             if (!InputAllowed(frame)) return new ToolResult(false, new { reason = "Окно недоступно для ввода." });
+            var root = AutomationElement.FromHandle(frame.Window);
             var focused = AutomationElement.FocusedElement;
-            if (focused == null || focused.Current.ProcessId != (int)frame.ProcessId || focused.Current.IsPassword ||
-                focused.Current.ControlType != ControlType.Edit || Private.IsMatch(focused.Current.Name ?? ""))
-                return new ToolResult(false, new { reason = "Выберите обычное поле ввода." });
+            if (!Writable(focused, frame))
+            {
+                var candidates = root.FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
+                AutomationElement single = null;
+                int count = 0;
+                foreach (AutomationElement candidate in candidates)
+                {
+                    if (!Writable(candidate, frame)) continue;
+                    single = candidate;
+                    count++;
+                    if (count > 1) break;
+                }
+                if (count != 1) return new ToolResult(false, new { reason = "В активном окне нет единственного доступного поля. Проверьте, что открыт нужный редактор.", writableFields = count });
+                token.ThrowIfCancellationRequested();
+                if (!Current(frame)) return new ToolResult(false, new { reason = "Окно изменилось." });
+                single.SetFocus();
+                focused = AutomationElement.FocusedElement;
+                if (!single.Equals(focused) || !Writable(focused, frame))
+                    return new ToolResult(false, new { reason = "Windows не смогла установить фокус в текстовом поле." });
+            }
             object pattern;
-            if (!focused.TryGetCurrentPattern(ValuePattern.Pattern, out pattern) || ((ValuePattern)pattern).Current.IsReadOnly)
-                return new ToolResult(false, new { reason = "Поле не поддерживает безопасный ввод." });
+            if (!focused.TryGetCurrentPattern(ValuePattern.Pattern, out pattern))
+                return new ToolResult(false, new { reason = "Поле не поддерживает стандартный ввод." });
+            var field = (ValuePattern)pattern;
+            if (field.Current.IsReadOnly || !String.IsNullOrEmpty(field.Current.Value))
+                return new ToolResult(false, new { reason = "Поле не пустое или доступно только для чтения. Не буду заменять существующий текст." });
             token.ThrowIfCancellationRequested();
             if (!Current(frame) || !focused.Equals(AutomationElement.FocusedElement))
                 return new ToolResult(false, new { reason = "Фокус изменился." });
-            var field = (ValuePattern)pattern;
             field.SetValue(text);
-            bool verified = field.Current.Value == text;
+            bool verified = field.Current.Value.Replace("\r\n","\n") == text.Replace("\r\n","\n");
             return new ToolResult(verified, new { inserted = verified, submitted = false });
         }
+
+        static bool Writable(AutomationElement element, Frame frame)
+        {
+            if (element == null) return false;
+            var info = element.Current;
+            if (info.ProcessId != (int)frame.ProcessId || info.IsPassword || !info.IsEnabled || info.IsOffscreen ||
+                info.ControlType != ControlType.Edit || Private.IsMatch(info.Name ?? "")) return false;
+            object pattern;
+            return element.TryGetCurrentPattern(ValuePattern.Pattern, out pattern) && !((ValuePattern)pattern).Current.IsReadOnly;
+        }
+
+        static string SafeProcessName(uint pid) { using (var app = Process.GetProcessById((int)pid)) return app.ProcessName; }
 
         internal static Frame Capture(CancellationToken token, IntPtr allowedOwnWindow)
         {
@@ -205,7 +238,7 @@ namespace BigButton
                 {
                     image.Save(bytes, ImageFormat.Jpeg);
                     return new Frame { Base64 = Convert.ToBase64String(bytes.ToArray()), Width = w, Height = h,
-                        Id = Guid.NewGuid().ToString("N").Substring(0,12), Window = hwnd, ProcessId = pid,
+                        Id = Guid.NewGuid().ToString("N").Substring(0,12), Window = hwnd, ProcessId = pid, Application = SafeProcessName(pid),
                         WindowBounds = bounds, Crop = crop, CapturedUtc = DateTime.UtcNow };
                 }
             }
