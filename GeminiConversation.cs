@@ -85,7 +85,7 @@ namespace BigButton
                     role = Convert.ToString(m["role"]) == "assistant" ? "model" : "user",
                     parts = new[] { new { text = Convert.ToString(m["content"]) } }
                 }).ToList();
-                geminiDesktop = null;
+                ResetGeminiDesktop();
                 using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
                     deadline.CancelAfter(TimeSpan.FromMinutes(3));
