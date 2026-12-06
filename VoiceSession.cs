@@ -62,6 +62,21 @@ namespace BigButton
         string pendingSpeech = "";
         DateTime lastSpeech;
         bool conversationSpeaking;
+        DateTime echoUntil = DateTime.MinValue;
+        string lastSpoken = "";
+        static string EchoNormalize(string value) { return System.Text.RegularExpressions.Regex.Replace((value ?? "").ToLowerInvariant().Replace('ё','е'), @"[^\p{L}\p{N}]+", " ").Trim(); }
+        bool IsSpeechEcho(string words)
+        {
+            if (DateTime.UtcNow > echoUntil && !conversationSpeaking) return false;
+            string phrase = EchoNormalize(words), spoken = EchoNormalize(lastSpoken);
+            if (phrase.Length < 3 || spoken.Length == 0) return false;
+            if (spoken.Contains(phrase)) return true;
+            var expected = new HashSet<string>(spoken.Split(' '));
+            var actual = phrase.Split(' ');
+            int matched = 0, count = 0;
+            foreach (string word in actual) if (word.Length >= 3) { count++; if (expected.Contains(word)) matched++; }
+            return count >= 2 && matched >= Math.Ceiling(count * .60);
+        }
 
         async Task BeginConversation()
         {
@@ -84,6 +99,7 @@ namespace BigButton
             conversationBusy = false;
             conversationSpeaking = false;
             pendingSpeech = "";
+            lastSpoken = ""; echoUntil = DateTime.MinValue;
             try
             {
                 await portable.StopAsync();
@@ -119,8 +135,10 @@ namespace BigButton
             Action<string, float> recognized = (words, confidence) => Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (conversation != session) return;
-                GoshaDiagnostics.Write("recognition", new { text = words, confidence = confidence, speaking = conversationSpeaking, accepted = confidence >= .60f });
-                if (confidence >= .60f) QueueConversationSpeech(session, words);
+                bool echo = IsSpeechEcho(words);
+                bool accepted = confidence >= .60f && !echo;
+                GoshaDiagnostics.Write("recognition", new { text = words, confidence = confidence, speaking = conversationSpeaking, echo = echo, accepted = accepted });
+                if (accepted) QueueConversationSpeech(session, words);
             }));
             Action failed = () => Dispatcher.BeginInvoke(new Action(() =>
             {
@@ -128,7 +146,7 @@ namespace BigButton
             }));
             Action activity = () => Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (conversation == session && !conversationSpeaking) lastSpeech = DateTime.UtcNow;
+                if (conversation == session && !conversationSpeaking && DateTime.UtcNow > echoUntil) lastSpeech = DateTime.UtcNow;
             }));
             if (portable.Available) await portable.StartAsync(recognized, failed, activity);
             else if (!fallbackSpeech.Start(recognized, failed)) { EndConversation(); status.Text = "Микрофон недоступен."; return; }
@@ -164,6 +182,7 @@ namespace BigButton
             // With loudspeakers and no acoustic echo cancellation, do not interpret
             // the assistant's own voice as a new task. Explicit name/stop can interrupt.
             if (conversationSpeaking) return;
+            if (DateTime.UtcNow < echoUntil) { GoshaDiagnostics.Write("recognition_guard", new { reason = "playback_tail", text = phrase }); return; }
             if (conversationBusy && conversationTurn != null) conversationTurn.Cancel();
             if (pendingSpeech.Length + phrase.Length > 4000) return;
             pendingSpeech = (pendingSpeech + " " + phrase).Trim();
@@ -358,10 +377,16 @@ namespace BigButton
         async Task SpeakAsync(string words, CancellationToken token)
         {
             GoshaDiagnostics.Write("speech_output", new { text = words });
+            lastSpoken = words;
+            echoUntil = DateTime.UtcNow.AddSeconds(3);
+            try
+            {
             if (portable.HasVoice)
                 await portable.SpeakAsync(words.Length <= 800 ? words : words.Substring(0, 800), token);
             else if (fallbackSpeech.HasVoice)
                 await fallbackSpeech.SpeakToEndAsync(words, token);
+            }
+            finally { echoUntil = DateTime.UtcNow.AddMilliseconds(1200); }
         }
 
         void StopInput()
