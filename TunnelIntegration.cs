@@ -32,7 +32,7 @@ namespace BigButton
             else if (lower.Contains("certificate") || lower.Contains("x509") || lower.Contains("tls")) category = "TLS_ERROR";
             else if (lower.Contains("timeout") || lower.Contains("dial") || lower.Contains("connection refused") || lower.Contains("no such host")) category = "NETWORK_ERROR";
             else if (lower.Contains("error") || lower.Contains("failed") || lower.Contains("fatal")) category = "OTHER_CLIENT_ERROR";
-            if (category == null) return;
+            if (category == null) category = "UNCLASSIFIED_OUTPUT";
             try { File.AppendAllText(TunnelLogPath, DateTime.Now.ToString("s") + " " + category + Environment.NewLine); }
             catch { }
         }
@@ -128,6 +128,9 @@ namespace BigButton
         bool StartOwnedTunnel(TunnelSettings settings, string token)
         {
             if (ownedTunnel != null) { tunnelFailure = "Клиент уже запущен"; return false; }
+            string nativeLog = Path.Combine(Path.GetDirectoryName(TunnelLogPath), "tunnel-client-native.log");
+            Directory.CreateDirectory(Path.GetDirectoryName(nativeLog));
+            if (File.Exists(nativeLog)) File.Delete(nativeLog);
             var start = new ProcessStartInfo(settings.Client) {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardError = true, RedirectStandardOutput = true,
@@ -136,7 +139,7 @@ namespace BigButton
                     " --control-plane.api-key env:BIGBUTTON_TUNNEL_KEY --mcp-server-url http://127.0.0.1:8974/mcp" +
                     " --mcp.oauth-discovery disabled --mcp.extra-headers \"Authorization: env:BIGBUTTON_MCP_HEADER\"" +
                     " --mcp.discovery-extra-headers \"Authorization: env:BIGBUTTON_MCP_HEADER\"" +
-                    " --health.listen-addr 127.0.0.1:8976 --log.http-raw-unsafe=false --log.level warn"
+                    " --health.listen-addr 127.0.0.1:8976 --log.http-raw-unsafe=false --log.level warn --log.file \"" + nativeLog + "\""
             };
             start.EnvironmentVariables["BIGBUTTON_TUNNEL_KEY"] = settings.Key;
             start.EnvironmentVariables["BIGBUTTON_MCP_HEADER"] = "Bearer " + token;
@@ -153,7 +156,6 @@ namespace BigButton
                 ownedTunnel.BeginOutputReadLine();
                 if (ownedTunnel == null) { tunnelFailure = "Не создан процесс клиента"; return false; }
                 var process = ownedTunnel;
-                process.EnableRaisingEvents = true;
                 process.Exited += (s,e) => Dispatcher.BeginInvoke(new Action(() => {
                     if (ownedTunnel != process) return;
                     tunnelFailure = "Клиент завершился, код " + process.ExitCode;
@@ -161,6 +163,7 @@ namespace BigButton
                     StopMcp();
                     status.Text = tunnelFailure;
                 }));
+                process.EnableRaisingEvents = true;
                 if (process.HasExited) { tunnelFailure = "Клиент завершился, код " + process.ExitCode; StopOwnedTunnel(); return false; }
                 return true;
             }
@@ -177,7 +180,17 @@ namespace BigButton
             ownedTunnel = null;
             if (process == null) return;
             try { if (!process.HasExited) process.Kill(); process.WaitForExit(2000); if (process.HasExited) process.WaitForExit(); } catch { }
-            finally { process.Dispose(); }
+            finally {
+                process.Dispose();
+                try {
+                    string nativeLog = Path.Combine(Path.GetDirectoryName(TunnelLogPath), "tunnel-client-native.log");
+                    if (File.Exists(nativeLog))
+                    {
+                        foreach (string line in File.ReadLines(nativeLog).Take(200)) RecordTunnelDiagnostic(line);
+                        File.Delete(nativeLog);
+                    }
+                } catch { }
+            }
         }
 
         async Task<bool> WaitForConfiguredTunnel()
