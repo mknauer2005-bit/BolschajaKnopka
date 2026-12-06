@@ -225,7 +225,7 @@ namespace BigButton
         {
             if (connectionOpening) return false;
             DisarmWakeWord();
-            if (mcp != null && ownedTunnel != null)
+            if (conversation != null || (mcp != null && ownedTunnel != null))
             {
                 EndConversation();
                 StopMcp();
@@ -239,6 +239,12 @@ namespace BigButton
             try
             {
                 await portable.StopAsync();
+                if (GeminiConfigured)
+                {
+                    StopMcp();
+                    await BeginConversation();
+                    return conversation != null;
+                }
                 if (!File.Exists(TunnelSettingsPath))
                 {
                     status.Text = "Владелец должен настроить защищённое подключение.";
@@ -299,7 +305,28 @@ namespace BigButton
                 catch { result.Text = "Не получилось изменить автозапуск."; }
             };
             panel.Children.Add(startup);
-            panel.Children.Add(new TextBlock { Text = "Красная кнопка запускает голосовой тест и защищённое MCP-подключение. При сохранённом ключе используется Gemini, иначе ChatGPT с общим лимитом Work и Codex. Подключение аккаунта ChatGPT: " + (plan.Connected ? "сохранено." : "требуется."),
+            var vision = new CheckBox { Content = "Зрение Gemini: передавать снимок активного окна в Google", IsChecked = GeminiVision.Enabled, Margin = new Thickness(0, 4, 0, 4) };
+            vision.Click += (s,e) =>
+            {
+                try { GeminiVision.SetEnabled(vision.IsChecked == true); }
+                catch { vision.IsChecked = GeminiVision.Enabled; result.Text = "Не удалось сохранить настройку зрения."; }
+            };
+            panel.Children.Add(vision);
+            panel.Children.Add(new TextBlock { Text = "Снимки могут содержать личные данные. Включайте только с согласия пользователя компьютера. Закрывайте личные страницы перед задачей. Снимки отправляются Google, но не сохраняются в журнале.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,5) });
+            var diagnostics = new CheckBox { Content = "Записывать диагностический журнал разговоров и действий", IsChecked = GoshaDiagnostics.Enabled, Margin = new Thickness(0, 4, 0, 4) };
+            diagnostics.Click += (s,e) =>
+            {
+                try { GoshaDiagnostics.SetEnabled(diagnostics.IsChecked == true); }
+                catch { diagnostics.IsChecked = GoshaDiagnostics.Enabled; result.Text = "Не удалось сохранить настройку журнала."; }
+            };
+            panel.Children.Add(diagnostics);
+            panel.Children.Add(new TextBlock { Text = "Журнал хранится локально до 7 дней. Может содержать личные сведения: проверьте его перед отправкой. Включайте только с согласия пользователя.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,5) });
+            AddSetting(panel, "Открыть папку диагностических журналов", () =>
+            {
+                try { Directory.CreateDirectory(GoshaDiagnostics.Folder); Process.Start(new ProcessStartInfo(GoshaDiagnostics.Folder) { UseShellExecute = true }); }
+                catch { result.Text = "Не удалось открыть папку журналов."; }
+            });
+            panel.Children.Add(new TextBlock { Text = "При сохранённом ключе красная кнопка запускает Gemini напрямую, без туннеля; иначе ChatGPT с общим лимитом Work и Codex. Подключение аккаунта ChatGPT: " + (plan.Connected ? "сохранено." : "требуется."),
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) });
             AddSetting(panel, "Включить ожидание имени Гоша", async () => { dialog.Close(); await ArmWakeWord(); });
             AddSetting(panel, GeminiConfigured ? "Gemini: настроить или удалить ключ" : "Gemini: подключить бесплатный API", () => { dialog.Close(); ConfigureGemini(); });
