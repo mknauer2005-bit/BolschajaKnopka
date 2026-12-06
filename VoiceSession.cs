@@ -19,6 +19,42 @@ namespace BigButton
 
         CancellationTokenSource conversation;
         bool conversationBusy;
+        bool wakeArmed;
+        int wakeGeneration;
+
+        async Task ArmWakeWord()
+        {
+            if (closing || wakeArmed || conversation != null || connectionOpening) return;
+            if (!portable.Available) { status.Text = "Микрофон Гоши недоступен. Нажмите красную кнопку."; return; }
+            int generation = ++wakeGeneration;
+            wakeArmed = true;
+            status.Text = "Скажите «Гоша» или нажмите красную кнопку. Микрофон включён локально.";
+            try
+            {
+                await portable.StopAsync();
+                if (!wakeArmed || generation != wakeGeneration || closing) return;
+                await portable.StartAsync((words, confidence) => Dispatcher.BeginInvoke(new Action(async () =>
+                {
+                    if (!wakeArmed || generation != wakeGeneration || closing || confidence < .60f) return;
+                    string phrase = (words ?? "").Trim().TrimEnd('.', '!', '?', ',').Trim();
+                    if (!String.Equals(phrase, "гоша", StringComparison.OrdinalIgnoreCase)) return;
+                    DisarmWakeWord();
+                    await OpenChat();
+                })), () => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (wakeArmed && generation == wakeGeneration) { DisarmWakeWord(); status.Text = "Микрофон недоступен."; }
+                })));
+            }
+            catch { if (generation == wakeGeneration) { DisarmWakeWord(); status.Text = "Не удалось включить ожидание имени Гоша."; } }
+        }
+
+        void DisarmWakeWord()
+        {
+            if (!wakeArmed) return;
+            wakeArmed = false;
+            wakeGeneration++;
+            portable.Stop();
+        }
         readonly List<Dictionary<string, object>> conversationHistory = new List<Dictionary<string, object>>();
 
         async Task BeginConversation()
@@ -41,7 +77,8 @@ namespace BigButton
             conversationBusy = false;
             try
             {
-                status.Text = "Здравствуйте! Я слушаю.";
+                await portable.StopAsync();
+                status.Text = "Здравствуйте! Я Гоша. Слушаю вас.";
                 await SpeakAsync(status.Text, session.Token);
                 await ListenConversation(session);
             }
@@ -90,7 +127,7 @@ namespace BigButton
                     if (conversation != session) return;
                     status.Text = failure;
                     await SpeakAsync(failure, token);
-                    if (conversation == session) EndConversation();
+                    if (conversation == session) { EndConversation(); StopMcp(); }
                     return;
                 }
                 if (conversation != session) return;
