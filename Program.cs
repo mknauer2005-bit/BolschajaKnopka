@@ -125,7 +125,7 @@ namespace BigButton
             big.Click += async (s, e) => await OpenChat();
             big.Margin = new Thickness(0, 38, 0, 34);
             panel.Children.Add(big);
-            status = Label("Нажмите кнопку для проверки подключения", 45);
+            status = Label("Нажмите кнопку, чтобы поговорить", 45);
             status.MinHeight = 110;
             panel.Children.Add(status);
             shell.Children.Add(new Viewbox { Child = panel, Margin = new Thickness(27), Stretch = Stretch.Uniform });
@@ -136,7 +136,7 @@ namespace BigButton
             back.Click += (s, e) => ReturnHome();
             companion.Children.Add(back);
             var stopConnection = WindowButton("Стоп");
-            stopConnection.Click += (s, e) => { StopMcp(); ReturnHome(); status.Text = "Защищённое подключение остановлено."; };
+            stopConnection.Click += (s, e) => { EndConversation(); StopMcp(); ReturnHome(); status.Text = "Защищённое подключение остановлено."; };
             companion.Children.Add(stopConnection);
             var companionPanel = new StackPanel { Width = 380 };
             var instructions = Label("Большая кнопка", 19);
@@ -169,11 +169,12 @@ namespace BigButton
                 if (e.Key == Key.F12 && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
                 { OwnerSettings(); e.Handled = true; }
                 else if (e.Key == Key.Escape)
-                { if (IsTaskActive) StopTask(); else if (mcp != null) { StopMcp(); status.Text = "Доступ MCP остановлен."; } else ReturnHome(); e.Handled = true; }
+                { if (IsTaskActive) StopTask(); else if (mcp != null || conversation != null) { EndConversation(); StopMcp(); status.Text = "Доступ MCP остановлен."; } else ReturnHome(); e.Handled = true; }
             };
             Closed += (s, e) =>
             {
                 closing = true;
+                EndConversation();
                 StopMcp();
                 CancelTask();
                 CloseHint();
@@ -221,6 +222,7 @@ namespace BigButton
             if (connectionOpening) return false;
             if (mcp != null && ownedTunnel != null)
             {
+                EndConversation();
                 StopMcp();
                 status.Text = "Подключение остановлено.";
                 return false;
@@ -245,6 +247,7 @@ namespace BigButton
                 }
                 status.Text = "Управление подключено. Голосовой режим пока не готов.";
                 TechnicalLog.Write("mcp_test_connection_ready");
+                await BeginConversation();
                 return true;
             }
             catch
@@ -271,7 +274,7 @@ namespace BigButton
             CancelTask();
             CloseHint();
             RestoreMain();
-            status.Text = mcp != null && ownedTunnel != null ? "Управление подключено. Голосовой режим пока не готов." : "Нажмите кнопку для проверки подключения";
+            if (conversation == null) status.Text = mcp != null && ownedTunnel != null ? "Управление подключено. Для нового разговора остановите и снова запустите помощника." : "Нажмите кнопку, чтобы поговорить";
             big.Focus();
         }
 
@@ -289,9 +292,9 @@ namespace BigButton
                 catch { result.Text = "Не получилось изменить автозапуск."; }
             };
             panel.Children.Add(startup);
-            panel.Children.Add(new TextBlock { Text = "Красная кнопка включает тестовое MCP-подключение без браузера. Голосовой режим пока не готов. Управляющие задачи отправляются отдельно и расходуют общий лимит Work и Codex. Подключение для задач: " + (plan.Connected ? "сохранено." : "требуется."),
+            panel.Children.Add(new TextBlock { Text = "Красная кнопка запускает голосовой тест и защищённое MCP-подключение. Голосовой тест расходует общий лимит Work и Codex. Подключение аккаунта: " + (plan.Connected ? "сохранено." : "требуется."),
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) });
-            AddSetting(panel, "Разрешить подписку для управляющих задач", () => { dialog.Close(); ConnectTaskAccount(); });
+            AddSetting(panel, "Подключить существующий аккаунт ChatGPT", () => { dialog.Close(); ConnectTaskAccount(); });
             AddSetting(panel, "Указать установленный Codex CLI", () =>
             {
                 var chooser = new Microsoft.Win32.OpenFileDialog { Filter = "Codex CLI (codex.exe)|codex.exe", CheckFileExists = true };
