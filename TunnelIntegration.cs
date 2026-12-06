@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -118,6 +119,8 @@ namespace BigButton
             start.EnvironmentVariables["BIGBUTTON_MCP_HEADER"] = "Bearer " + token;
             try
             {
+                if (System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
+                    .Any(endpoint => endpoint.Port == 8976)) return false;
                 ownedTunnel = Process.Start(start);
                 if (ownedTunnel == null) return false;
                 var process = ownedTunnel;
@@ -144,6 +147,38 @@ namespace BigButton
             if (process == null) return;
             try { if (!process.HasExited) process.Kill(); } catch { }
             finally { process.Dispose(); }
+        }
+
+        async Task<bool> WaitForConfiguredTunnel()
+        {
+            if (!File.Exists(TunnelSettingsPath)) return true;
+            var expected = ownedTunnel;
+            if (expected == null) return false;
+            using (var http = new System.Net.Http.HttpClient(new System.Net.Http.HttpClientHandler { UseProxy = false }))
+            {
+                http.Timeout = TimeSpan.FromSeconds(2);
+                for (int attempt = 0; attempt < 20; attempt++)
+                {
+                    if (ownedTunnel != expected || mcp == null) return false;
+                    try
+                    {
+                        if (expected.HasExited) return false;
+                        using (var response = await http.GetAsync("http://127.0.0.1:8976/readyz"))
+                        {
+                            if (response.IsSuccessStatusCode &&
+                                (await response.Content.ReadAsStringAsync()).Trim() == "ready" &&
+                                ownedTunnel == expected && !expected.HasExited)
+                            {
+                                TechnicalLog.Write("tunnel_ready_local");
+                                return true;
+                            }
+                        }
+                    }
+                    catch { }
+                    await Task.Delay(500);
+                }
+            }
+            return false;
         }
 
         bool StartConfiguredConnection()
