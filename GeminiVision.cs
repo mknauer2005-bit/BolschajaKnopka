@@ -145,6 +145,79 @@ namespace BigButton
             return new ToolResult(true, new { requested = true, verified = false, hint = "Проверьте новый снимок." });
         }
 
+        // Classic native text controls may expose Edit through UI Automation
+        // without implementing ValuePattern. Use native edit messages only
+        // for an actual, visible, empty multiline control in the same window.
+        delegate bool ChildVisitor(IntPtr hwnd, IntPtr state);
+        [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr hwnd, ChildVisitor callback, IntPtr state);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder buffer, int max);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hwnd);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
+        static extern IntPtr EditMessage(IntPtr hwnd, uint message, UIntPtr wparam, IntPtr lparam, uint flags, uint timeout, out UIntPtr result);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
+        static extern IntPtr EditWrite(IntPtr hwnd, uint message, UIntPtr wparam, string lparam, uint flags, uint timeout, out UIntPtr result);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
+        static extern IntPtr EditRead(IntPtr hwnd, uint message, UIntPtr wparam, System.Text.StringBuilder lparam, uint flags, uint timeout, out UIntPtr result);
+
+        static bool NativeEditor(IntPtr hwnd, Frame frame)
+        {
+            uint owner;
+            if (hwnd == IntPtr.Zero || GetAncestor(hwnd, 2) != frame.Window ||
+                GetWindowThreadProcessId(hwnd, out owner) == 0 || owner != frame.ProcessId ||
+                !IsWindowVisible(hwnd) || !IsWindowEnabled(hwnd)) return false;
+            var cls = new System.Text.StringBuilder(128);
+            if (GetClassName(hwnd, cls, cls.Capacity) == 0 ||
+                !Regex.IsMatch(cls.ToString(), @"^(Edit|RichEdit20W|RICHEDIT50W)$", RegexOptions.IgnoreCase)) return false;
+            long style = GetWindowLongPtr(hwnd, -16).ToInt64();
+            // ES_MULTILINE, not ES_PASSWORD or ES_READONLY
+            return (style & 4) != 0 && (style & 0x0820) == 0;
+        }
+
+        static ToolResult TryNativeEditor(Frame frame, string text, CancellationToken token)
+        {
+            // Restrict native fallback to Windows' plain-text Notepad process.
+            // Other programs still use standard verified editable fields.
+            if (!String.Equals(frame.Application, "notepad", StringComparison.OrdinalIgnoreCase)) return null;
+            using (var app = Process.GetProcessById((int)frame.ProcessId))
+            {
+                string actual = app.MainModule.FileName;
+                string system = Path.Combine(Environment.SystemDirectory, "notepad.exe");
+                string windows = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "notepad.exe");
+                if (!String.Equals(actual, system, StringComparison.OrdinalIgnoreCase) &&
+                    !String.Equals(actual, windows, StringComparison.OrdinalIgnoreCase)) return null;
+            }
+            var candidates = new System.Collections.Generic.List<IntPtr>();
+            EnumChildWindows(frame.Window, (hwnd, state) =>
+            {
+                if (NativeEditor(hwnd, frame)) candidates.Add(hwnd);
+                return candidates.Count < 2;
+            }, IntPtr.Zero);
+            if (candidates.Count != 1) return null;
+            IntPtr edit = candidates[0];
+            token.ThrowIfCancellationRequested();
+            UIntPtr length;
+            if (!InputAllowed(frame) || !NativeEditor(edit, frame) ||
+                EditMessage(edit, 0x000E, UIntPtr.Zero, IntPtr.Zero, 2, 500, out length) == IntPtr.Zero)
+                return new ToolResult(false, new { reason = "Не удалось проверить содержимое текстового поля Блокнота." });
+            if (length.ToUInt64() != 0)
+                return new ToolResult(false, new { reason = "В Блокноте уже есть текст. Не буду его заменять." });
+            token.ThrowIfCancellationRequested();
+            if (!Current(frame) || !NativeEditor(edit, frame))
+                return new ToolResult(false, new { reason = "Окно Блокнота изменилось." });
+            string normalized = text.Replace("\r\n", "\n").Replace("\n", "\r\n");
+            UIntPtr written;
+            if (EditWrite(edit, 0x000C, UIntPtr.Zero, normalized, 2, 1000, out written) == IntPtr.Zero || written == UIntPtr.Zero)
+                return new ToolResult(false, new { reason = "Windows не подтвердила запись в текстовое поле Блокнота." });
+            var buffer = new System.Text.StringBuilder(normalized.Length + 32);
+            UIntPtr read;
+            bool verified = EditRead(edit, 0x000D, new UIntPtr((uint)buffer.Capacity), buffer, 2, 1000, out read) != IntPtr.Zero &&
+                buffer.ToString().Replace("\r\n","\n") == normalized.Replace("\r\n","\n");
+            return new ToolResult(verified, new { inserted = verified, submitted = false, method = "native_multiline_edit",
+                reason = verified ? "" : "Текст передан, но прочитанный результат не совпал. Не повторяйте запись вслепую." });
+        }
+
         internal static ToolResult TypeText(Frame frame, string text, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -152,6 +225,8 @@ namespace BigButton
                 System.Linq.Enumerable.Any(text, c => Char.IsControl(c) && c != '\r' && c != '\n' && c != '\t'))
                 return new ToolResult(false, new { reason = "Текст слишком длинный, конфиденциальный или содержит управляющие символы." });
             if (!InputAllowed(frame)) return new ToolResult(false, new { reason = "Окно недоступно для ввода." });
+            var nativeResult = TryNativeEditor(frame, text, token);
+            if (nativeResult != null) return nativeResult;
             var root = AutomationElement.FromHandle(frame.Window);
             var focused = AutomationElement.FocusedElement;
             if (!Writable(focused, frame))
