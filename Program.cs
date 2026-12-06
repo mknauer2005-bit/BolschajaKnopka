@@ -299,9 +299,10 @@ namespace BigButton
                 catch { result.Text = "Не получилось изменить автозапуск."; }
             };
             panel.Children.Add(startup);
-            panel.Children.Add(new TextBlock { Text = "Красная кнопка запускает голосовой тест и защищённое MCP-подключение. Голосовой тест расходует общий лимит Work и Codex. Подключение аккаунта: " + (plan.Connected ? "сохранено." : "требуется."),
+            panel.Children.Add(new TextBlock { Text = "Красная кнопка запускает голосовой тест и защищённое MCP-подключение. При сохранённом ключе используется Gemini, иначе ChatGPT с общим лимитом Work и Codex. Подключение аккаунта ChatGPT: " + (plan.Connected ? "сохранено." : "требуется."),
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) });
             AddSetting(panel, "Включить ожидание имени Гоша", async () => { dialog.Close(); await ArmWakeWord(); });
+            AddSetting(panel, GeminiConfigured ? "Gemini: настроить или удалить ключ" : "Gemini: подключить бесплатный API", () => { dialog.Close(); ConfigureGemini(); });
             AddSetting(panel, "Подключить существующий аккаунт ChatGPT", () => { dialog.Close(); ConnectTaskAccount(); });
             AddSetting(panel, "Указать установленный Codex CLI", () =>
             {
