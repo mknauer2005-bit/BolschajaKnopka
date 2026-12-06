@@ -94,7 +94,7 @@ namespace BigButton
                 conversationSpeaking = true;
                 var greeting = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
                 conversationTurn = greeting;
-                try { await SpeakAsync("Здравствуйте! Я Гоша. Слушаю вас.", greeting.Token); }
+                try { await SpeakAsync("Привет, Тома! Я Гоша. Слушаю тебя.", greeting.Token); }
                 catch (OperationCanceledException) { }
                 finally
                 {
