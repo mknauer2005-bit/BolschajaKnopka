@@ -68,7 +68,7 @@ namespace BigButton
                 ButtonBounds = new System.Windows.Rect(box.X, box.Y, box.Width, box.Height), Element = null };
         }
 
-        static readonly Regex SafeNavigation = new Regex(@"^(back|forward|reload|refresh|search|new tab|назад|впер[её]д|обновить|поиск|найти|новая вкладка)$",
+        static readonly Regex SafeNavigation = new Regex(@"^(back|forward|reload|refresh|search|new tab|play|pause|stop|next|previous|close tab|open|назад|впер[её]д|обновить|поиск|найти|новая вкладка|воспроизвести|пауза|следующ[а-я]+|предыдущ[а-я]+|закрыть вкладку|открыть)$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         internal static ToolResult Click(Frame frame, int x, int y, CancellationToken token)
@@ -82,6 +82,7 @@ namespace BigButton
             if (Private.IsMatch(root.Current.Name ?? "") ||
                 root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsPasswordProperty, true)) != null)
                 return new ToolResult(false, new { reason = "Это окно может содержать личные данные." });
+            if (!InputAllowed(frame)) return new ToolResult(false, new { reason = "Это окно недоступно для управления." });
             var item = AutomationElement.FromPoint(new System.Windows.Point(point.X, point.Y));
             if (item == null) return new ToolResult(false, new { reason = "Windows не распознала элемент в этой точке." });
             var info = item.Current;
@@ -275,6 +276,28 @@ namespace BigButton
         }
 
         static string SafeProcessName(uint pid) { using (var app = Process.GetProcessById((int)pid)) return app.ProcessName; }
+
+        internal static bool IsCameraWindow()
+        {
+            uint pid;
+            var hwnd = GetForegroundWindow();
+            if (hwnd == IntPtr.Zero || GetWindowThreadProcessId(hwnd, out pid) == 0) return false;
+            using (var app = Process.GetProcessById((int)pid))
+                return String.Equals(app.ProcessName, "WindowsCamera", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static ToolResult OpenCamera(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!Enabled) return new ToolResult(false, new { reason = "В настройках владельца выключена передача изображений Gemini." });
+            try
+            {
+                Process.Start(new ProcessStartInfo("microsoft.windows.camera:") { UseShellExecute = true });
+                return new ToolResult(true, new { requested = true, verified = false,
+                    hint = "Открыто приложение Камера Windows. Попросите Тому показать листок и сказать, когда он готов. Не делайте снимок до её следующей просьбы." });
+            }
+            catch { return new ToolResult(false, new { reason = "Windows не смогла открыть приложение Камера. Возможно, оно не установлено." }); }
+        }
 
         internal static Frame Capture(CancellationToken token, IntPtr allowedOwnWindow)
         {
