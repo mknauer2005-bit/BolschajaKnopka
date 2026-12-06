@@ -18,6 +18,8 @@ namespace BigButton
         static readonly string PiperPath = Path.Combine(Root, "piper", "piper.exe");
         const int SampleRate = 16000;
         IntPtr model;
+        int recognitionEpoch;
+        internal void ResetRecognition() { Interlocked.Increment(ref recognitionEpoch); }
         CancellationTokenSource listening;
         Task capture = Task.FromResult(true);
 
@@ -48,6 +50,7 @@ namespace BigButton
                     IntPtr recognizer = Vosk.NewRecognizer(model, SampleRate);
                     if (recognizer == IntPtr.Zero) throw new InvalidOperationException();
                     Vosk.SetWords(recognizer, 1);
+                    int epoch = Volatile.Read(ref recognitionEpoch);
                     try
                     {
                         {
@@ -56,6 +59,17 @@ namespace BigButton
                             {
                                 microphone.Pump((data, length) =>
                                 {
+                                    int nextEpoch = Volatile.Read(ref recognitionEpoch);
+                                    if (nextEpoch != epoch)
+                                    {
+                                        Vosk.FreeRecognizer(recognizer);
+                                        recognizer = IntPtr.Zero;
+                                        recognizer = Vosk.NewRecognizer(model, SampleRate);
+                                        if (recognizer == IntPtr.Zero) throw new InvalidOperationException();
+                                        Vosk.SetWords(recognizer, 1);
+                                        epoch = nextEpoch;
+                                        return;
+                                    }
                                     if (Vosk.AcceptWaveform(recognizer, data, length) != 0)
                                         ReadResult(Vosk.Result(recognizer), result);
                                     else if (activity != null && HasPartial(Vosk.PartialResult(recognizer))) activity();
@@ -64,7 +78,7 @@ namespace BigButton
                             }
                         }
                     }
-                    finally { Vosk.FreeRecognizer(recognizer); }
+                    finally { if (recognizer != IntPtr.Zero) Vosk.FreeRecognizer(recognizer); }
                     }
                 }
                 catch (Exception ex)
