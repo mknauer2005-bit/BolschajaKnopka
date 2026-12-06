@@ -62,6 +62,23 @@ namespace BigButton
         string pendingSpeech = "";
         DateTime lastSpeech;
         bool conversationSpeaking;
+        static readonly string[] GoshaGreetings = {
+            "Привет, Тома! Я тебя слушаю.",
+            "Здравствуй, Тома! Я на связи.",
+            "Тома, привет! Рассказывай, что у тебя.",
+            "Рад тебя слышать, Тома!",
+            "Привет, Тома! Я рядом.",
+            "Тома, добрый день! Слушаю тебя."
+        };
+        readonly Random greetingRandom = new Random();
+        int lastGreeting = -1;
+        string NextGreeting()
+        {
+            int index;
+            do { index = greetingRandom.Next(GoshaGreetings.Length); } while (index == lastGreeting);
+            lastGreeting = index;
+            return GoshaGreetings[index];
+        }
         DateTime echoUntil = DateTime.MinValue;
         string lastSpoken = "";
         static string EchoNormalize(string value) { return System.Text.RegularExpressions.Regex.Replace((value ?? "").ToLowerInvariant().Replace('ё','е'), @"[^\p{L}\p{N}]+", " ").Trim(); }
@@ -110,7 +127,7 @@ namespace BigButton
                 conversationSpeaking = true;
                 var greeting = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
                 conversationTurn = greeting;
-                try { await SpeakAsync("Привет, Тома! Я Гоша. Слушаю тебя.", greeting.Token); }
+                try { await SpeakAsync(NextGreeting(), greeting.Token); }
                 catch (OperationCanceledException) { }
                 finally
                 {
