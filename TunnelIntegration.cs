@@ -1,0 +1,166 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+
+namespace BigButton
+{
+    sealed partial class MainWindow
+    {
+        Process ownedTunnel;
+        static readonly string TunnelSettingsPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "BigButtonDemo", "tunnel-settings.dpapi");
+
+        sealed class TunnelSettings
+        {
+            public string Id, Key, Client;
+        }
+
+        static bool ValidTunnelSettings(TunnelSettings s)
+        {
+            return s != null && Regex.IsMatch(s.Id ?? "", @"^tunnel_[0-9a-f]{24,}$") &&
+                Regex.IsMatch(s.Key ?? "", @"^sk-[A-Za-z0-9_-]+$") &&
+                !String.IsNullOrEmpty(s.Client) && Path.IsPathRooted(s.Client) &&
+                String.Equals(Path.GetFileName(s.Client), "tunnel-client.exe", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(s.Client);
+        }
+
+        static TunnelSettings LoadTunnelSettings()
+        {
+            if (!File.Exists(TunnelSettingsPath)) return null;
+            byte[] plain = ProtectedData.Unprotect(File.ReadAllBytes(TunnelSettingsPath), null, DataProtectionScope.CurrentUser);
+            try
+            {
+                var fields = Encoding.UTF8.GetString(plain).Split('\n');
+                if (fields.Length != 3) throw new InvalidDataException();
+                var result = new TunnelSettings { Id = fields[0], Key = fields[1], Client = fields[2] };
+                if (!ValidTunnelSettings(result)) throw new InvalidDataException();
+                return result;
+            }
+            finally { Array.Clear(plain, 0, plain.Length); }
+        }
+
+        static void SaveTunnelSettings(TunnelSettings s)
+        {
+            byte[] plain = Encoding.UTF8.GetBytes(s.Id + "\n" + s.Key + "\n" + s.Client);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(TunnelSettingsPath));
+                var encrypted = ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser);
+                string temp = TunnelSettingsPath + ".tmp";
+                File.WriteAllBytes(temp, encrypted);
+                if (File.Exists(TunnelSettingsPath)) File.Replace(temp, TunnelSettingsPath, null);
+                else File.Move(temp, TunnelSettingsPath);
+            }
+            finally { Array.Clear(plain, 0, plain.Length); }
+        }
+
+        void ConfigureTunnel()
+        {
+            var panel = new StackPanel { Margin = new Thickness(18) };
+            var window = new Window { Owner = this, Title = "Настройка защищённого подключения",
+                Width = 650, SizeToContent = SizeToContent.Height, Content = panel,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner };
+            panel.Children.Add(new TextBlock { Text = "Ключ будет храниться только в защищённом хранилище текущего пользователя Windows. При нажатии большой кнопки доступ к пяти MCP-инструментам открывается на 30 минут. Подтверждение анализа окна сохраняется. Escape или кнопка остановки отключают доступ.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,12) });
+            panel.Children.Add(new TextBlock { Text = "Идентификатор своего туннеля" });
+            var id = new TextBox(); panel.Children.Add(id);
+            panel.Children.Add(new TextBlock { Text = "Ключ Platform с Tunnels Read + Use" });
+            var key = new PasswordBox(); panel.Children.Add(key);
+            panel.Children.Add(new TextBlock { Text = "Путь к ранее проверенному tunnel-client.exe" });
+            var client = new TextBox { IsReadOnly = true, Text = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\tools\tunnel-client\tunnel-client.exe")) };
+            panel.Children.Add(client);
+            try { var saved = LoadTunnelSettings(); if (saved != null) { id.Text = saved.Id; client.Text = saved.Client; } }
+            catch { }
+            var browse = new Button { Content = "Выбрать tunnel-client.exe", Margin = new Thickness(0,6,0,6) };
+            browse.Click += (s,e) => {
+                var picker = new Microsoft.Win32.OpenFileDialog { Filter = "Tunnel client (tunnel-client.exe)|tunnel-client.exe", CheckFileExists = true };
+                if (picker.ShowDialog(window) == true) client.Text = picker.FileName;
+            };
+            panel.Children.Add(browse);
+            var info = new TextBlock { TextWrapping = TextWrapping.Wrap }; panel.Children.Add(info);
+            var save = new Button { Content = "Сохранить и разрешить запуск по большой кнопке", Margin = new Thickness(0,8,0,0) };
+            save.Click += (s,e) => {
+                var settings = new TunnelSettings { Id = id.Text.Trim(), Key = key.Password.Trim(), Client = client.Text };
+                if (!ValidTunnelSettings(settings)) { info.Text = "Проверьте ID, ключ и путь к клиенту."; return; }
+                try { StopMcp(); SaveTunnelSettings(settings); key.Clear(); window.Close(); status.Text = "Подключение настроено. Нажмите большую кнопку."; }
+                catch { info.Text = "Не удалось сохранить защищённые настройки."; }
+            };
+            panel.Children.Add(save);
+            var forget = new Button { Content = "Удалить сохранённое подключение", Margin = new Thickness(0,6,0,0) };
+            forget.Click += (s,e) => {
+                try { StopMcp(); File.Delete(TunnelSettingsPath); key.Clear(); window.Close(); status.Text = "Подключение удалено."; }
+                catch { info.Text = "Не удалось удалить настройки."; }
+            };
+            panel.Children.Add(forget);
+            try { window.ShowDialog(); } finally { key.Clear(); }
+        }
+
+        bool StartOwnedTunnel(TunnelSettings settings, string token)
+        {
+            if (ownedTunnel != null) return false;
+            var start = new ProcessStartInfo(settings.Client) {
+                UseShellExecute = false, CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(settings.Client),
+                Arguments = "run --control-plane.tunnel-id " + settings.Id +
+                    " --control-plane.api-key env:BIGBUTTON_TUNNEL_KEY --mcp-server-url http://127.0.0.1:8974/mcp" +
+                    " --mcp.oauth-discovery disabled --mcp.extra-headers \"Authorization: env:BIGBUTTON_MCP_HEADER\"" +
+                    " --mcp.discovery-extra-headers \"Authorization: env:BIGBUTTON_MCP_HEADER\"" +
+                    " --health.listen-addr 127.0.0.1:8976 --log.http-raw-unsafe=false --log.level warn"
+            };
+            start.EnvironmentVariables["BIGBUTTON_TUNNEL_KEY"] = settings.Key;
+            start.EnvironmentVariables["BIGBUTTON_MCP_HEADER"] = "Bearer " + token;
+            try
+            {
+                ownedTunnel = Process.Start(start);
+                if (ownedTunnel == null) return false;
+                var process = ownedTunnel;
+                process.EnableRaisingEvents = true;
+                process.Exited += (s,e) => Dispatcher.BeginInvoke(new Action(() => {
+                    if (ownedTunnel != process) return;
+                    StopMcp();
+                    status.Text = "Защищённое подключение остановилось. Проверьте настройки владельца.";
+                }));
+                if (process.HasExited) { StopOwnedTunnel(); return false; }
+                return true;
+            }
+            catch { StopOwnedTunnel(); return false; }
+            finally {
+                start.EnvironmentVariables.Remove("BIGBUTTON_TUNNEL_KEY");
+                start.EnvironmentVariables.Remove("BIGBUTTON_MCP_HEADER");
+            }
+        }
+
+        void StopOwnedTunnel()
+        {
+            var process = ownedTunnel;
+            ownedTunnel = null;
+            if (process == null) return;
+            try { if (!process.HasExited) process.Kill(); } catch { }
+            finally { process.Dispose(); }
+        }
+
+        bool StartConfiguredConnection()
+        {
+            if (!File.Exists(TunnelSettingsPath)) return true;
+            if (mcp != null && ownedTunnel != null) return true;
+            try
+            {
+                var settings = LoadTunnelSettings();
+                StopMcp();
+                string token = McpServer.GenerateToken();
+                if (!StartMcpCore(token)) return false;
+                if (!StartOwnedTunnel(settings, token)) { StopMcp(); return false; }
+                TechnicalLog.Write("tunnel_started_owned");
+                return true;
+            }
+            catch { StopMcp(); return false; }
+        }
+    }
+}
