@@ -71,9 +71,9 @@ namespace BigButton
                     };
                     var window = new MainWindow();
                     if (mode == "--smoke-test") window.ContentRendered += (s, e) => window.RunSmokeTest();
-                    if (mode == "--chat-launch-test") window.ContentRendered += (s, e) =>
+                    if (mode == "--chat-launch-test") window.ContentRendered += async (s, e) =>
                     {
-                        bool opened = window.OpenChat();
+                        bool opened = await window.OpenChat();
                         Application.Current.Shutdown(opened ? 0 : 1);
                     };
                     TechnicalLog.Write("started_stage3");
@@ -122,7 +122,7 @@ namespace BigButton
             var panel = new StackPanel { Width = 1000, VerticalAlignment = VerticalAlignment.Center };
             panel.Children.Add(Label("Большая кнопка", 60));
             big = RoundButton();
-            big.Click += (s, e) => OpenChat();
+            big.Click += async (s, e) => await OpenChat();
             big.Margin = new Thickness(0, 38, 0, 34);
             panel.Children.Add(big);
             status = Label("Нажмите кнопку, чтобы поговорить", 45);
@@ -165,6 +165,7 @@ namespace BigButton
             Closed += (s, e) =>
             {
                 closing = true;
+                CloseEmbeddedChat();
                 StopMcp();
                 CancelTask();
                 CloseHint();
@@ -205,8 +206,9 @@ namespace BigButton
                 Content = new TextBlock { Text = "●", FontSize = 72, Foreground = Brushes.White } };
         }
 
-        internal bool OpenChat()
+        internal async Task<bool> OpenChat()
         {
+            if (chatOpening) return false;
             CancelTask();
             CloseHint();
             try
@@ -216,21 +218,13 @@ namespace BigButton
                     status.Text = "Не удалось запустить защищённое подключение. Проверьте настройки владельца.";
                     return false;
                 }
-                OfficialChat.Open(OfficialChat.Home);
-                status.Text = "В ChatGPT выберите «Чат» и нажмите кнопку разговора.";
-                Rect work = SystemParameters.WorkArea;
-                floating.Left = work.Right - 397;
-                floating.Top = work.Bottom - 118;
-                floating.Show();
-                WindowState = WindowState.Minimized;
-                TechnicalLog.Write("ordinary_chat_handoff");
-                return true;
+                return await OpenEmbeddedChat();
             }
             catch
             {
+                StopMcp();
                 RestoreMain();
-                status.Text = "Не получилось открыть ChatGPT. Проверьте интернет.";
-                TechnicalLog.Write("ordinary_chat_handoff_failed");
+                status.Text = "Не удалось открыть встроенный ChatGPT.";
                 return false;
             }
         }
@@ -268,7 +262,7 @@ namespace BigButton
                 catch { result.Text = "Не получилось изменить автозапуск."; }
             };
             panel.Children.Add(startup);
-            panel.Children.Add(new TextBlock { Text = "Красная кнопка открывает обычный ChatGPT. Управляющие задачи отправляются отдельно и расходуют общий лимит Work и Codex. Подключение для задач: " + (plan.Connected ? "сохранено." : "требуется."),
+            panel.Children.Add(new TextBlock { Text = "Красная кнопка открывает экспериментальный встроенный ChatGPT. Управляющие задачи отправляются отдельно и расходуют общий лимит Work и Codex. Подключение для задач: " + (plan.Connected ? "сохранено." : "требуется."),
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) });
             AddSetting(panel, "Разрешить подписку для управляющих задач", () => { dialog.Close(); ConnectTaskAccount(); });
             AddSetting(panel, "Указать установленный Codex CLI", () =>
