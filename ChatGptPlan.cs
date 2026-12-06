@@ -254,6 +254,37 @@ namespace BigButton
             }
         }
 
+        internal async Task<string> ConverseAsync(List<Dictionary<string, object>> history, CancellationToken token)
+        {
+            string access = await AccessAsync(token);
+            string selected = await ModelAsync(access, token);
+            var body = new Dictionary<string, object> {
+                {"model", selected}, {"input", history}, {"store", false},
+                {"instructions", "Ты доброжелательный русскоязычный голосовой помощник пожилого человека. Отвечай коротко, понятно, без Markdown. Не утверждай, что выполнил действие на компьютере: в этом тесте доступен только разговор."}
+            };
+            using (var request = Authorized(HttpMethod.Post, "/responses", access))
+            {
+                request.Content = new StringContent(json.Serialize(body), Encoding.UTF8, "application/json");
+                using (var response = await http.SendAsync(request, token))
+                {
+                    if (!response.IsSuccessStatusCode) throw await Failure(response);
+                    var result = Parse(await response.Content.ReadAsStringAsync());
+                    object raw;
+                    if (!result.TryGetValue("output", out raw)) throw new PlanException("Не получен ответ ChatGPT.");
+                    var answer = new StringBuilder();
+                    foreach (var item in ((System.Collections.IEnumerable)raw).OfType<Dictionary<string, object>>())
+                    {
+                        object parts;
+                        if (Text(item, "type") != "message" || !item.TryGetValue("content", out parts)) continue;
+                        foreach (var part in ((System.Collections.IEnumerable)parts).OfType<Dictionary<string, object>>())
+                            if (Text(part, "type") == "output_text") answer.AppendLine(Text(part, "text"));
+                    }
+                    if (answer.Length == 0) throw new PlanException("ChatGPT не вернул текст ответа.");
+                    return answer.ToString().Trim();
+                }
+            }
+        }
+
         static HttpRequestMessage Authorized(HttpMethod method, string path, string access)
         {
             var request = new HttpRequestMessage(method, Api + path);
