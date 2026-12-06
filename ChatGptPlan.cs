@@ -259,27 +259,42 @@ namespace BigButton
             string access = await AccessAsync(token);
             string selected = await ModelAsync(access, token);
             var body = new Dictionary<string, object> {
-                {"model", selected}, {"input", history}, {"store", false}, {"stream", false},
+                {"model", selected}, {"input", history}, {"store", false}, {"stream", true},
                 {"instructions", "Ты доброжелательный русскоязычный голосовой помощник пожилого человека. Отвечай коротко, понятно, без Markdown. Не утверждай, что выполнил действие на компьютере: в этом тесте доступен только разговор."}
             };
             using (var request = Authorized(HttpMethod.Post, "/responses", access))
             {
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
                 request.Content = new StringContent(json.Serialize(body), Encoding.UTF8, "application/json");
-                using (var response = await http.SendAsync(request, token))
+                using (var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token))
                 {
                     if (!response.IsSuccessStatusCode) throw await Failure(response);
-                    var result = Parse(await response.Content.ReadAsStringAsync());
-                    object raw;
-                    if (!result.TryGetValue("output", out raw)) throw new PlanException("Не получен ответ ChatGPT.");
                     var answer = new StringBuilder();
-                    foreach (var item in ((System.Collections.IEnumerable)raw).OfType<Dictionary<string, object>>())
+                    bool completed = false;
+                    using (var stream = await response.Content.ReadAsStreamAsync())
+                    using (var reader = new StreamReader(stream, Encoding.UTF8))
+                    using (token.Register(() => { try { stream.Dispose(); } catch { } }))
                     {
-                        object parts;
-                        if (Text(item, "type") != "message" || !item.TryGetValue("content", out parts)) continue;
-                        foreach (var part in ((System.Collections.IEnumerable)parts).OfType<Dictionary<string, object>>())
-                            if (Text(part, "type") == "output_text") answer.AppendLine(Text(part, "text"));
+                        string line;
+                        while ((line = await reader.ReadLineAsync()) != null)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                            string payload = line.Substring(5).Trim();
+                            if (payload == "[DONE]") break;
+                            if (IsLimit(payload)) throw new PlanException("Лимит подписки исчерпан или временно недоступен.");
+                            var evt = Parse(payload);
+                            string type = Text(evt, "type");
+                            if (type == "response.output_text.delta") answer.Append(Text(evt, "delta"));
+                            if (type == "response.failed" || type == "error" || type == "response.incomplete")
+                            {
+                                TechnicalLog.Write("plan_stream_" + type);
+                                throw new PlanException("ChatGPT не завершил ответ: " + type);
+                            }
+                            if (type == "response.completed") { completed = true; break; }
+                        }
                     }
-                    if (answer.Length == 0) throw new PlanException("ChatGPT не вернул текст ответа.");
+                    if (!completed || answer.Length == 0) throw new PlanException("ChatGPT не вернул завершённый текст ответа.");
                     return answer.ToString().Trim();
                 }
             }
