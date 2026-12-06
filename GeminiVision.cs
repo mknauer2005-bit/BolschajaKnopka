@@ -24,7 +24,7 @@ namespace BigButton
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr handle, out uint pid);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr handle);
 
-        static readonly Regex Private = new Regex(@"password|passkey|credential|login|sign.?in|bank|payment|checkout|account|api.?key|token|secret|wallet|mail|парол|секрет|банк|плат[её]ж|оплат|войти|почт|уч[её]тн|ключ|кошел", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        static readonly Regex Private = new Regex(@"password|passkey|credential|login|sign.?in|bank|payment|checkout|account|api.?key|token|secret|wallet|mail|purchase|buy|subscribe|donate|transfer|delete|format|shutdown|install|security|парол|секрет|банк|плат[её]ж|оплат|войти|почт|уч[её]тн|ключ|кошел|купить|покупк|подписк|пожертв|перевод средств|удал|форматир|установить|безопасност", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         internal sealed class Frame
         {
@@ -68,7 +68,7 @@ namespace BigButton
                 ButtonBounds = new System.Windows.Rect(box.X, box.Y, box.Width, box.Height), Element = null };
         }
 
-        static readonly Regex SafeNavigation = new Regex(@"^(back|forward|reload|refresh|search|new tab|play|pause|stop|next|previous|close tab|open|назад|впер[её]д|обновить|поиск|найти|новая вкладка|воспроизвести|пауза|следующ[а-я]+|предыдущ[а-я]+|закрыть вкладку|открыть)$",
+        static readonly Regex SafeNavigation = new Regex(@"^(back|forward|reload|refresh|search|new tab|play|pause|stop|next|previous|close tab|open|mute|unmute|full screen|fullscreen|exit full screen|назад|впер[её]д|обновить|поиск|найти|новая вкладка|воспроизвести|пауза|остановить|следующ[а-я]+|предыдущ[а-я]+|закрыть вкладку|открыть|полноэкранный режим|выключить звук|включить звук)$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         internal static ToolResult Click(Frame frame, int x, int y, CancellationToken token)
@@ -87,7 +87,7 @@ namespace BigButton
             if (item == null) return new ToolResult(false, new { reason = "Windows не распознала элемент в этой точке." });
             var info = item.Current;
             if (info.ProcessId != (int)frame.ProcessId || info.IsPassword || !info.IsEnabled || info.IsOffscreen ||
-                Private.IsMatch(info.Name ?? "") || !((info.ControlType == ControlType.Button && SafeNavigation.IsMatch((info.Name ?? "").Trim())) || (info.ControlType == ControlType.Edit && !info.IsPassword)))
+                Private.IsMatch(info.Name ?? "") || !((info.ControlType == ControlType.Button && SafeNavigation.IsMatch((info.Name ?? "").Trim())) || (info.ControlType == ControlType.Edit && !info.IsPassword) || info.ControlType == ControlType.TabItem))
                 return new ToolResult(false, new { reason = "Безопасность клика не подтверждена. Можно показать стрелку вместо нажатия." });
             token.ThrowIfCancellationRequested();
             if (!Current(frame) || GetAncestor(WindowFromPoint(point), 2) != frame.Window)
@@ -277,13 +277,42 @@ namespace BigButton
 
         static string SafeProcessName(uint pid) { using (var app = Process.GetProcessById((int)pid)) return app.ProcessName; }
 
-        internal static bool IsCameraWindow()
+        static bool CameraProcess(IntPtr hwnd)
         {
             uint pid;
-            var hwnd = GetForegroundWindow();
             if (hwnd == IntPtr.Zero || GetWindowThreadProcessId(hwnd, out pid) == 0) return false;
-            using (var app = Process.GetProcessById((int)pid))
-                return String.Equals(app.ProcessName, "WindowsCamera", StringComparison.OrdinalIgnoreCase);
+            try
+            {
+                using (var app = Process.GetProcessById((int)pid))
+                    return String.Equals(app.ProcessName, "WindowsCamera", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        internal static bool IsCameraWindow()
+        {
+            IntPtr hwnd = GetForegroundWindow();
+            if (CameraProcess(hwnd)) return true;
+            if (hwnd == IntPtr.Zero) return false;
+            bool found = false;
+            EnumChildWindows(hwnd, (child, state) =>
+            {
+                if (CameraProcess(child)) { found = true; return false; }
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint message, UIntPtr wparam, IntPtr lparam);
+
+        internal static ToolResult CloseCamera(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            IntPtr hwnd = GetForegroundWindow();
+            if (!IsCameraWindow() || GetForegroundWindow() != hwnd)
+                return new ToolResult(false, new { reason = "Камера сейчас не является активным окном." });
+            bool sent = PostMessage(hwnd, 0x0010, UIntPtr.Zero, IntPtr.Zero);
+            return new ToolResult(sent, new { requested = sent, verified = false });
         }
 
         internal static ToolResult OpenCamera(CancellationToken token)
