@@ -86,7 +86,7 @@ namespace BigButton
             if (item == null) return new ToolResult(false, new { reason = "Windows не распознала элемент в этой точке." });
             var info = item.Current;
             if (info.ProcessId != (int)frame.ProcessId || info.IsPassword || !info.IsEnabled || info.IsOffscreen ||
-                info.ControlType != ControlType.Button || !SafeNavigation.IsMatch((info.Name ?? "").Trim()))
+                Private.IsMatch(info.Name ?? "") || !((info.ControlType == ControlType.Button && SafeNavigation.IsMatch((info.Name ?? "").Trim())) || (info.ControlType == ControlType.Edit && !info.IsPassword)))
                 return new ToolResult(false, new { reason = "Безопасность клика не подтверждена. Можно показать стрелку вместо нажатия." });
             token.ThrowIfCancellationRequested();
             if (!Current(frame) || GetAncestor(WindowFromPoint(point), 2) != frame.Window)
@@ -148,8 +148,8 @@ namespace BigButton
         internal static ToolResult TypeText(Frame frame, string text, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            if (String.IsNullOrWhiteSpace(text) || text.Length > 300 || Private.IsMatch(text) ||
-                System.Linq.Enumerable.Any(text, Char.IsControl))
+            if (String.IsNullOrWhiteSpace(text) || text.Length > 4000 || Private.IsMatch(text) ||
+                System.Linq.Enumerable.Any(text, c => Char.IsControl(c) && c != '\r' && c != '\n' && c != '\t'))
                 return new ToolResult(false, new { reason = "Текст слишком длинный, конфиденциальный или содержит управляющие символы." });
             if (!InputAllowed(frame)) return new ToolResult(false, new { reason = "Окно недоступно для ввода." });
             var focused = AutomationElement.FocusedElement;
