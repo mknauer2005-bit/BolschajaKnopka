@@ -81,14 +81,16 @@ namespace BigButton
                 status.Text = "Вы: " + phrase + "\nДумаю...";
                 var request = new List<Dictionary<string, object>>(conversationHistory);
                 request.Add(new Dictionary<string, object> { {"role", "user"}, {"content", phrase} });
-                string answer;
+                string answer = null;
+                string failure = null;
                 try { answer = await plan.ConverseAsync(request, token); }
-                catch (PlanException ex)
+                catch (PlanException ex) { failure = ex.Message; }
+                if (failure != null)
                 {
                     if (conversation != session) return;
-                    status.Text = ex.Message;
-                    await SpeakAsync(ex.Message, token);
-                    EndConversation();
+                    status.Text = failure;
+                    await SpeakAsync(failure, token);
+                    if (conversation == session) EndConversation();
                     return;
                 }
                 if (conversation != session) return;
