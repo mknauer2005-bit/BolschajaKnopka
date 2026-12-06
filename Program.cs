@@ -113,7 +113,7 @@ namespace BigButton
             minimize.Click += (s, e) => WindowState = WindowState.Minimized;
             var close = WindowButton("Закрыть");
             close.Click += (s, e) => Close();
-            controls.Children.Add(taskButton);
+            // Legacy Codex task mode is not exposed on the main test screen.
             controls.Children.Add(minimize);
             controls.Children.Add(close);
             DockPanel.SetDock(controls, Dock.Top);
@@ -125,7 +125,7 @@ namespace BigButton
             big.Click += async (s, e) => await OpenChat();
             big.Margin = new Thickness(0, 38, 0, 34);
             panel.Children.Add(big);
-            status = Label("Нажмите кнопку, чтобы поговорить", 45);
+            status = Label("Нажмите кнопку для проверки подключения", 45);
             status.MinHeight = 110;
             panel.Children.Add(status);
             shell.Children.Add(new Viewbox { Child = panel, Margin = new Thickness(27), Stretch = Stretch.Uniform });
@@ -153,7 +153,7 @@ namespace BigButton
                 ResizeMode = ResizeMode.NoResize, WindowStyle = WindowStyle.None,
                 SizeToContent = SizeToContent.WidthAndHeight, Background = Paper, Foreground = Ink, Content = companionPanel
             };
-            AutomationProperties.SetName(big, "Открыть обычный разговор ChatGPT");
+            AutomationProperties.SetName(big, "Включить или остановить защищённое подключение");
             Loaded += (s, e) => big.Focus();
             PreviewKeyDown += (s, e) =>
             {
@@ -165,7 +165,6 @@ namespace BigButton
             Closed += (s, e) =>
             {
                 closing = true;
-                CloseEmbeddedChat();
                 StopMcp();
                 CancelTask();
                 CloseHint();
@@ -206,27 +205,46 @@ namespace BigButton
                 Content = new TextBlock { Text = "●", FontSize = 72, Foreground = Brushes.White } };
         }
 
+        bool connectionOpening;
+
         internal async Task<bool> OpenChat()
         {
-            if (chatOpening) return false;
+            if (connectionOpening) return false;
+            if (mcp != null && ownedTunnel != null)
+            {
+                StopMcp();
+                status.Text = "Подключение остановлено.";
+                return false;
+            }
+            connectionOpening = true;
+            big.IsEnabled = false;
             CancelTask();
             CloseHint();
             try
             {
-                if (!StartConfiguredConnection())
+                if (!File.Exists(TunnelSettingsPath))
                 {
-                    status.Text = "Не удалось запустить защищённое подключение. Проверьте настройки владельца.";
+                    status.Text = "Владелец должен настроить защищённое подключение.";
                     return false;
                 }
-                return await OpenEmbeddedChat();
+                status.Text = "Подключаю помощника...";
+                if (!StartConfiguredConnection() || !await WaitForConfiguredTunnel())
+                {
+                    StopMcp();
+                    status.Text = "Не удалось подключить туннель. Проверьте настройки владельца.";
+                    return false;
+                }
+                status.Text = "Управление подключено. Голосовой режим пока не готов.";
+                TechnicalLog.Write("mcp_test_connection_ready");
+                return true;
             }
             catch
             {
                 StopMcp();
-                RestoreMain();
-                status.Text = "Не удалось открыть встроенный ChatGPT.";
+                status.Text = "Ошибка защищённого подключения.";
                 return false;
             }
+            finally { connectionOpening = false; big.IsEnabled = true; }
         }
 
         void RestoreMain()
@@ -244,7 +262,7 @@ namespace BigButton
             CancelTask();
             CloseHint();
             RestoreMain();
-            status.Text = "Нажмите кнопку, чтобы поговорить";
+            status.Text = "Нажмите кнопку для проверки подключения";
             big.Focus();
         }
 
@@ -262,7 +280,7 @@ namespace BigButton
                 catch { result.Text = "Не получилось изменить автозапуск."; }
             };
             panel.Children.Add(startup);
-            panel.Children.Add(new TextBlock { Text = "Красная кнопка открывает экспериментальный встроенный ChatGPT. Управляющие задачи отправляются отдельно и расходуют общий лимит Work и Codex. Подключение для задач: " + (plan.Connected ? "сохранено." : "требуется."),
+            panel.Children.Add(new TextBlock { Text = "Красная кнопка включает тестовое MCP-подключение без браузера. Голосовой режим пока не готов. Управляющие задачи отправляются отдельно и расходуют общий лимит Work и Codex. Подключение для задач: " + (plan.Connected ? "сохранено." : "требуется."),
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) });
             AddSetting(panel, "Разрешить подписку для управляющих задач", () => { dialog.Close(); ConnectTaskAccount(); });
             AddSetting(panel, "Указать установленный Codex CLI", () =>
