@@ -138,7 +138,10 @@ namespace BigButton
             task.Click += (s, e) => { RestoreMain(); TaskButtonPressed(); };
             companion.Children.Add(back);
             companion.Children.Add(task);
-            var companionPanel = new StackPanel { Width = 310 };
+            var stopConnection = WindowButton("Стоп");
+            stopConnection.Click += (s, e) => { StopMcp(); ReturnHome(); status.Text = "Защищённое подключение остановлено."; };
+            companion.Children.Add(stopConnection);
+            var companionPanel = new StackPanel { Width = 380 };
             var instructions = Label("Нажмите значок голоса в ChatGPT.", 19);
             instructions.Margin = new Thickness(12, 8, 12, 0);
             companionPanel.Children.Add(instructions);
@@ -208,10 +211,15 @@ namespace BigButton
             CloseHint();
             try
             {
+                if (!StartConfiguredConnection())
+                {
+                    status.Text = "Не удалось запустить защищённое подключение. Проверьте настройки владельца.";
+                    return false;
+                }
                 OfficialChat.Open(OfficialChat.Home);
                 status.Text = "В ChatGPT выберите «Чат» и нажмите кнопку разговора.";
                 Rect work = SystemParameters.WorkArea;
-                floating.Left = work.Right - 327;
+                floating.Left = work.Right - 397;
                 floating.Top = work.Bottom - 118;
                 floating.Show();
                 WindowState = WindowState.Minimized;
@@ -270,6 +278,7 @@ namespace BigButton
                 try { CodexGuide.SetExecutable(chooser.FileName); result.Text = "Путь сохранён. Перед отправкой задачи проверяются ограничения."; }
                 catch { result.Text = "Не удалось сохранить путь."; }
             });
+            AddSetting(panel, "Настроить автоматический туннель", () => { dialog.Close(); ConfigureTunnel(); });
             AddSetting(panel, mcp == null ? "Включить локальный MCP на 30 минут" : "Остановить локальный MCP", () =>
             {
                 dialog.Close();
