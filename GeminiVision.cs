@@ -30,6 +30,71 @@ namespace BigButton
         {
             public string Base64;
             public int Width, Height;
+            public string Id;
+            public IntPtr Window;
+            public uint ProcessId;
+            public System.Windows.Rect WindowBounds;
+            public Rectangle Crop;
+            public DateTime CapturedUtc;
+        }
+
+        [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+        [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr handle, uint flags);
+        [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+        [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+
+        internal static bool Current(Frame frame)
+        {
+            uint pid;
+            return Enabled && frame != null && (DateTime.UtcNow - frame.CapturedUtc).TotalSeconds <= 45 &&
+                GetForegroundWindow() == frame.Window && GetWindowThreadProcessId(frame.Window, out pid) != 0 &&
+                pid == frame.ProcessId && DesktopGuide.WindowBounds(frame.Window) == frame.WindowBounds;
+        }
+
+        internal static Point Pixel(Frame frame, int x, int y)
+        {
+            if (!Current(frame) || x < 0 || x > 1000 || y < 0 || y > 1000)
+                throw new InvalidOperationException("Снимок устарел или координаты неверны. Посмотрите окно снова.");
+            return new Point(frame.Crop.Left + (int)Math.Round(x * (frame.Crop.Width - 1) / 1000.0),
+                frame.Crop.Top + (int)Math.Round(y * (frame.Crop.Height - 1) / 1000.0));
+        }
+
+        internal static DesktopGuide.Target Hint(Frame frame, int x, int y)
+        {
+            var point = Pixel(frame, x, y);
+            var box = Rectangle.Intersect(frame.Crop, new Rectangle(point.X - 18, point.Y - 15, 36, 30));
+            if (box.Width < 4 || box.Height < 4) throw new InvalidOperationException("Точка вне окна.");
+            return new DesktopGuide.Target { Window = frame.Window, WindowBounds = frame.WindowBounds,
+                ButtonBounds = new System.Windows.Rect(box.X, box.Y, box.Width, box.Height), Element = null };
+        }
+
+        static readonly Regex SafeNavigation = new Regex(@"^(back|forward|reload|refresh|search|new tab|назад|впер[её]д|обновить|поиск|найти|новая вкладка)$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        internal static ToolResult Click(Frame frame, int x, int y, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var point = Pixel(frame, x, y);
+            var target = WindowFromPoint(point);
+            if (target == IntPtr.Zero || GetAncestor(target, 2) != frame.Window)
+                return new ToolResult(false, new { reason = "Точка закрыта другим окном." });
+            var root = AutomationElement.FromHandle(frame.Window);
+            if (Private.IsMatch(root.Current.Name ?? "") ||
+                root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsPasswordProperty, true)) != null)
+                return new ToolResult(false, new { reason = "Это окно может содержать личные данные." });
+            var item = AutomationElement.FromPoint(new System.Windows.Point(point.X, point.Y));
+            if (item == null) return new ToolResult(false, new { reason = "Windows не распознала элемент в этой точке." });
+            var info = item.Current;
+            if (info.ProcessId != (int)frame.ProcessId || info.IsPassword || !info.IsEnabled || info.IsOffscreen ||
+                info.ControlType != ControlType.Button || !SafeNavigation.IsMatch((info.Name ?? "").Trim()))
+                return new ToolResult(false, new { reason = "Безопасность клика не подтверждена. Можно показать стрелку вместо нажатия." });
+            token.ThrowIfCancellationRequested();
+            if (!Current(frame) || GetAncestor(WindowFromPoint(point), 2) != frame.Window)
+                return new ToolResult(false, new { reason = "Окно изменилось." });
+            if (!SetCursorPos(point.X, point.Y)) return new ToolResult(false, new { reason = "Не удалось переместить мышь." });
+            mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+            mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+            return new ToolResult(true, new { requested = true, verified = false, hint = "Получите новый снимок и проверьте результат." });
         }
 
         internal static Frame Capture(CancellationToken token)
@@ -68,7 +133,9 @@ namespace BigButton
                 using (var bytes = new MemoryStream())
                 {
                     image.Save(bytes, ImageFormat.Jpeg);
-                    return new Frame { Base64 = Convert.ToBase64String(bytes.ToArray()), Width = w, Height = h };
+                    return new Frame { Base64 = Convert.ToBase64String(bytes.ToArray()), Width = w, Height = h,
+                        Id = Guid.NewGuid().ToString("N").Substring(0,12), Window = hwnd, ProcessId = pid,
+                        WindowBounds = bounds, Crop = crop, CapturedUtc = DateTime.UtcNow };
                 }
             }
         }
