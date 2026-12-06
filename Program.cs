@@ -134,15 +134,12 @@ namespace BigButton
             var companion = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6) };
             var back = WindowButton("Домой");
             back.Click += (s, e) => ReturnHome();
-            var task = WindowButton("Задача");
-            task.Click += (s, e) => { RestoreMain(); TaskButtonPressed(); };
             companion.Children.Add(back);
-            companion.Children.Add(task);
             var stopConnection = WindowButton("Стоп");
             stopConnection.Click += (s, e) => { StopMcp(); ReturnHome(); status.Text = "Защищённое подключение остановлено."; };
             companion.Children.Add(stopConnection);
             var companionPanel = new StackPanel { Width = 380 };
-            var instructions = Label("Нажмите значок голоса в ChatGPT.", 19);
+            var instructions = Label("Большая кнопка", 19);
             instructions.Margin = new Thickness(12, 8, 12, 0);
             companionPanel.Children.Add(instructions);
             companion.HorizontalAlignment = HorizontalAlignment.Center;
@@ -152,6 +149,18 @@ namespace BigButton
                 Title = "Помощник", ShowInTaskbar = false, Topmost = true, ShowActivated = false,
                 ResizeMode = ResizeMode.NoResize, WindowStyle = WindowStyle.None,
                 SizeToContent = SizeToContent.WidthAndHeight, Background = Paper, Foreground = Ink, Content = companionPanel
+            };
+            StateChanged += (s, e) =>
+            {
+                if (closing) return;
+                if (WindowState == WindowState.Minimized)
+                {
+                    Rect work = SystemParameters.WorkArea;
+                    floating.Left = Math.Max(work.Left, work.Right - 392);
+                    floating.Top = Math.Max(work.Top, work.Bottom - 112);
+                    floating.Show();
+                }
+                else floating.Hide();
             };
             AutomationProperties.SetName(big, "Включить или остановить защищённое подключение");
             Loaded += (s, e) => big.Focus();
@@ -262,7 +271,7 @@ namespace BigButton
             CancelTask();
             CloseHint();
             RestoreMain();
-            status.Text = "Нажмите кнопку для проверки подключения";
+            status.Text = mcp != null && ownedTunnel != null ? "Управление подключено. Голосовой режим пока не готов." : "Нажмите кнопку для проверки подключения";
             big.Focus();
         }
 
