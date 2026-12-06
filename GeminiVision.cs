@@ -97,6 +97,77 @@ namespace BigButton
             return new ToolResult(true, new { requested = true, verified = false, hint = "Получите новый снимок и проверьте результат." });
         }
 
+        [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+
+        static bool InputAllowed(Frame frame)
+        {
+            if (!Current(frame) || frame.ProcessId == (uint)Process.GetCurrentProcess().Id) return false;
+            var root = AutomationElement.FromHandle(frame.Window);
+            return !Private.IsMatch(root.Current.Name ?? "") &&
+                root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsPasswordProperty, true)) == null;
+        }
+
+        internal static ToolResult MoveOrScroll(Frame frame, int x, int y, int scroll, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var point = Pixel(frame, x, y);
+            if (!InputAllowed(frame) || GetAncestor(WindowFromPoint(point), 2) != frame.Window)
+                return new ToolResult(false, new { reason = "Точка или окно недоступны для управления." });
+            if (scroll < -3 || scroll > 3) return new ToolResult(false, new { reason = "Прокрутка: от -3 до 3 шагов." });
+            token.ThrowIfCancellationRequested();
+            if (!Current(frame) || !SetCursorPos(point.X, point.Y)) return new ToolResult(false, new { reason = "Окно изменилось." });
+            if (scroll != 0) mouse_event(0x0800, 0, 0, unchecked((uint)(scroll * 120)), UIntPtr.Zero);
+            return new ToolResult(true, new { requested = true, verified = false, hint = "Посмотрите новый снимок." });
+        }
+
+        static readonly System.Collections.Generic.Dictionary<string,byte> Keys =
+            new System.Collections.Generic.Dictionary<string,byte>(StringComparer.OrdinalIgnoreCase) {
+                {"TAB",9},{"ESC",27},{"LEFT",37},{"UP",38},{"RIGHT",39},{"DOWN",40},
+                {"HOME",36},{"END",35},{"PAGEUP",33},{"PAGEDOWN",34}
+            };
+
+        internal static ToolResult PressKey(Frame frame, string key, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            byte vk;
+            if (!Keys.TryGetValue(key ?? "", out vk)) return new ToolResult(false, new { reason = "Эта клавиша не разрешена. Используйте безопасную навигацию." });
+            if (!InputAllowed(frame)) return new ToolResult(false, new { reason = "Окно недоступно для клавиатуры." });
+            var focused = AutomationElement.FocusedElement;
+            if (focused == null || focused.Current.ProcessId != (int)frame.ProcessId || focused.Current.IsPassword ||
+                Private.IsMatch(focused.Current.Name ?? "")) return new ToolResult(false, new { reason = "Фокус находится вне безопасного поля." });
+            foreach (int modifier in new[] {16,17,18,91,92})
+                if ((GetAsyncKeyState(modifier) & 0x8000) != 0) return new ToolResult(false, new { reason = "Отпустите клавиши-модификаторы." });
+            token.ThrowIfCancellationRequested();
+            if (!Current(frame)) return new ToolResult(false, new { reason = "Окно изменилось." });
+            keybd_event(vk,0,0,UIntPtr.Zero);
+            keybd_event(vk,0,2,UIntPtr.Zero);
+            return new ToolResult(true, new { requested = true, verified = false, hint = "Проверьте новый снимок." });
+        }
+
+        internal static ToolResult TypeText(Frame frame, string text, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (String.IsNullOrWhiteSpace(text) || text.Length > 300 || Private.IsMatch(text) ||
+                System.Linq.Enumerable.Any(text, Char.IsControl))
+                return new ToolResult(false, new { reason = "Текст слишком длинный, конфиденциальный или содержит управляющие символы." });
+            if (!InputAllowed(frame)) return new ToolResult(false, new { reason = "Окно недоступно для ввода." });
+            var focused = AutomationElement.FocusedElement;
+            if (focused == null || focused.Current.ProcessId != (int)frame.ProcessId || focused.Current.IsPassword ||
+                focused.Current.ControlType != ControlType.Edit || Private.IsMatch(focused.Current.Name ?? ""))
+                return new ToolResult(false, new { reason = "Выберите обычное поле ввода." });
+            object pattern;
+            if (!focused.TryGetCurrentPattern(ValuePattern.Pattern, out pattern) || ((ValuePattern)pattern).Current.IsReadOnly)
+                return new ToolResult(false, new { reason = "Поле не поддерживает безопасный ввод." });
+            token.ThrowIfCancellationRequested();
+            if (!Current(frame) || !focused.Equals(AutomationElement.FocusedElement))
+                return new ToolResult(false, new { reason = "Фокус изменился." });
+            var field = (ValuePattern)pattern;
+            field.SetValue(text);
+            bool verified = field.Current.Value == text;
+            return new ToolResult(verified, new { inserted = verified, submitted = false });
+        }
+
         internal static Frame Capture(CancellationToken token, IntPtr allowedOwnWindow)
         {
             token.ThrowIfCancellationRequested();
