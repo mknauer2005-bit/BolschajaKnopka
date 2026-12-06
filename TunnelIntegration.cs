@@ -15,6 +15,27 @@ namespace BigButton
     sealed partial class MainWindow
     {
         Process ownedTunnel;
+        static readonly string TunnelLogPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "BigButtonDemo", "tunnel-diagnostic.log");
+
+        // Store only fixed diagnostic categories, never raw client output or credentials.
+        static void RecordTunnelDiagnostic(string line)
+        {
+            if (String.IsNullOrEmpty(line)) return;
+            string lower = line.ToLowerInvariant();
+            string category = null;
+            if (lower.Contains("unauthorized") || lower.Contains("401") || lower.Contains("invalid api key") || lower.Contains("expired")) category = "AUTH_OR_EXPIRED_KEY";
+            else if (lower.Contains("forbidden") || lower.Contains("403") || lower.Contains("permission denied")) category = "PERMISSION_DENIED";
+            else if (lower.Contains("unknown flag") || lower.Contains("unknown command") || lower.Contains("flag provided but not defined")) category = "CLI_ARGUMENT_ERROR";
+            else if (lower.Contains("address already in use") || lower.Contains("only one usage") || lower.Contains("bind:")) category = "PORT_CONFLICT";
+            else if (lower.Contains("certificate") || lower.Contains("x509") || lower.Contains("tls")) category = "TLS_ERROR";
+            else if (lower.Contains("timeout") || lower.Contains("dial") || lower.Contains("connection refused") || lower.Contains("no such host")) category = "NETWORK_ERROR";
+            else if (lower.Contains("error") || lower.Contains("failed") || lower.Contains("fatal")) category = "OTHER_CLIENT_ERROR";
+            if (category == null) return;
+            try { File.AppendAllText(TunnelLogPath, DateTime.Now.ToString("s") + " " + category + Environment.NewLine); }
+            catch { }
+        }
         string tunnelFailure = "Причина не определена";
         static readonly string TunnelSettingsPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -109,6 +130,7 @@ namespace BigButton
             if (ownedTunnel != null) { tunnelFailure = "Клиент уже запущен"; return false; }
             var start = new ProcessStartInfo(settings.Client) {
                 UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardError = true, RedirectStandardOutput = true,
                 WorkingDirectory = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(settings.Client))),
                 Arguments = "run --control-plane.tunnel-id " + settings.Id +
                     " --control-plane.api-key env:BIGBUTTON_TUNNEL_KEY --mcp-server-url http://127.0.0.1:8974/mcp" +
@@ -122,7 +144,13 @@ namespace BigButton
             {
                 if (System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
                     .Any(endpoint => endpoint.Port == 8976)) { tunnelFailure = "Порт 8976 занят"; return false; }
-                ownedTunnel = Process.Start(start);
+                try { File.WriteAllText(TunnelLogPath, "Tunnel startup diagnostics (categories only)" + Environment.NewLine); } catch { }
+                ownedTunnel = new Process { StartInfo = start };
+                ownedTunnel.ErrorDataReceived += (sender, args) => RecordTunnelDiagnostic(args.Data);
+                ownedTunnel.OutputDataReceived += (sender, args) => RecordTunnelDiagnostic(args.Data);
+                if (!ownedTunnel.Start()) { StopOwnedTunnel(); tunnelFailure = "Не создан процесс клиента"; return false; }
+                ownedTunnel.BeginErrorReadLine();
+                ownedTunnel.BeginOutputReadLine();
                 if (ownedTunnel == null) { tunnelFailure = "Не создан процесс клиента"; return false; }
                 var process = ownedTunnel;
                 process.EnableRaisingEvents = true;
@@ -148,7 +176,7 @@ namespace BigButton
             var process = ownedTunnel;
             ownedTunnel = null;
             if (process == null) return;
-            try { if (!process.HasExited) process.Kill(); } catch { }
+            try { if (!process.HasExited) process.Kill(); process.WaitForExit(2000); if (process.HasExited) process.WaitForExit(); } catch { }
             finally { process.Dispose(); }
         }
 
