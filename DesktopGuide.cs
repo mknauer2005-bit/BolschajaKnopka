@@ -41,7 +41,7 @@ namespace BigButton
         internal static Window Show(Target target)
         {
             if (GetForegroundWindow() != target.Window || WindowBounds(target.Window) != target.WindowBounds) return null;
-            if (target.Element.Current.IsOffscreen || !target.Element.Current.IsEnabled || target.Element.Current.BoundingRectangle != target.ButtonBounds) return null;
+            if (target.Element != null && (target.Element.Current.IsOffscreen || !target.Element.Current.IsEnabled || target.Element.Current.BoundingRectangle != target.ButtonBounds)) return null;
             var button = target.ButtonBounds;
             var crop = new Int32Rect((int)button.X, (int)button.Y, (int)button.Width, (int)button.Height);
             BitmapImage screenshot;
@@ -77,7 +77,7 @@ namespace BigButton
                     new Point(x+90,y+9),new Point(x+33,y+9),new Point(x+33,y+21)} };
             if (labelOnLeft) arrow.RenderTransform = new ScaleTransform(-1, 1, width / 2.0, 0);
             canvas.Children.Add(arrow);
-            var label = new TextBlock { Text = "Нажмите сюда", Foreground = Brushes.White, Background = Brushes.Black,
+            var label = new TextBlock { Text = target.Element == null ? "Посмотрите сюда" : "Нажмите сюда", Foreground = Brushes.White, Background = Brushes.Black,
                 FontSize = 25, FontWeight = FontWeights.Bold, Padding = new Thickness(8, 3, 8, 3) };
             Canvas.SetLeft(label, labelOnLeft ? 7 : x + 94);
             Canvas.SetTop(label, Math.Max(0, y - 18));
@@ -95,15 +95,15 @@ namespace BigButton
                 SetWindowLongPtr(handle, -20, new IntPtr(style | 0x08000020L));
                 SetWindowPos(handle, new IntPtr(-1), crop.X - 4 - highlightX, crop.Y - 4, width, height, 0x0010);
             };
-            DateTime expires = DateTime.UtcNow.AddSeconds(12);
+            DateTime expires = DateTime.UtcNow.AddSeconds(20);
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
             timer.Tick += (s, e) =>
             {
                 try
                 {
                     if (GetForegroundWindow() != target.Window || WindowBounds(target.Window) != target.WindowBounds ||
-                        DateTime.UtcNow >= expires || target.Element.Current.IsOffscreen ||
-                        target.Element.Current.BoundingRectangle != target.ButtonBounds) window.Close();
+                        DateTime.UtcNow >= expires || (target.Element != null && (target.Element.Current.IsOffscreen ||
+                        target.Element.Current.BoundingRectangle != target.ButtonBounds))) window.Close();
                 }
                 catch (ElementNotAvailableException) { window.Close(); }
                 catch (System.Runtime.InteropServices.COMException) { window.Close(); }
