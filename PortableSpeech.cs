@@ -25,7 +25,7 @@ namespace BigButton
         public bool HasVoice { get { return File.Exists(PiperPath) && File.Exists(VoicePath) && File.Exists(VoicePath + ".json"); } }
         static string VoicePath { get { return Path.Combine(Root, "ru_RU-dmitri-medium.onnx"); } }
 
-        public Task StartAsync(Action<string, float> result, Action failure)
+        public Task StartAsync(Action<string, float> result, Action failure, Action activity = null)
         {
             Stop();
             var cancellation = new CancellationTokenSource();
@@ -58,6 +58,7 @@ namespace BigButton
                                 {
                                     if (Vosk.AcceptWaveform(recognizer, data, length) != 0)
                                         ReadResult(Vosk.Result(recognizer), result);
+                                    else if (activity != null && HasPartial(Vosk.PartialResult(recognizer))) activity();
                                 });
                                 if (cancellation.Token.WaitHandle.WaitOne(15)) break;
                             }
@@ -197,6 +198,17 @@ namespace BigButton
 
         static byte[] Utf8(string value) { return Encoding.UTF8.GetBytes(value + "\0"); }
 
+        static bool HasPartial(IntPtr result)
+        {
+            if (result == IntPtr.Zero) return false;
+            var bytes = new List<byte>();
+            byte value;
+            while (bytes.Count < 65536 && (value = Marshal.ReadByte(result, bytes.Count)) != 0) bytes.Add(value);
+            var parsed = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(bytes.ToArray()));
+            object partial;
+            return parsed.TryGetValue("partial", out partial) && !String.IsNullOrWhiteSpace(partial as string);
+        }
+
         static void ReadResult(IntPtr result, Action<string, float> callback)
         {
             if (result == IntPtr.Zero) return;
@@ -242,6 +254,7 @@ namespace BigButton
             [DllImport("libvosk.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "vosk_recognizer_set_words")] public static extern void SetWords(IntPtr recognizer, int enabled);
             [DllImport("libvosk.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "vosk_recognizer_free")] public static extern void FreeRecognizer(IntPtr recognizer);
             [DllImport("libvosk.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "vosk_recognizer_accept_waveform")] public static extern int AcceptWaveform(IntPtr recognizer, IntPtr data, int bytes);
+            [DllImport("libvosk.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "vosk_recognizer_partial_result")] public static extern IntPtr PartialResult(IntPtr recognizer);
             [DllImport("libvosk.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "vosk_recognizer_result")] public static extern IntPtr Result(IntPtr recognizer);
             [DllImport("libvosk.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "vosk_recognizer_final_result")] public static extern IntPtr FinalResult(IntPtr recognizer);
         }
