@@ -353,7 +353,31 @@ namespace BigButton
                 return new ToolResult(false, new { reason = "Название не совпало с идентификатором установленной программы. Выберите точное имя из списка и повторите.", available = applications.Keys.OrderBy(n => n).ToArray() });
             if (!Confirm("Запустить программу «" + app + "»?", token)) return Bad("Запуск отменён пользователем.");
             using (var process = Process.Start(new ProcessStartInfo(path) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path) }))
-                return Good(new { requested = true, processCreated = process != null, hint = "Проверьте окно приложения перед сообщением об успехе." });
+            {
+                if (process == null) return Bad("Windows не создала процесс.");
+                int pid = process.Id;
+                IntPtr handle = IntPtr.Zero;
+                for (int attempt = 0; attempt < 30; attempt++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    process.Refresh();
+                    if (process.HasExited) break;
+                    handle = process.MainWindowHandle;
+                    if (handle != IntPtr.Zero && IsWindowVisible(handle)) break;
+                    Thread.Sleep(100);
+                }
+                bool active = false;
+                uint owner;
+                if (handle != IntPtr.Zero && GetWindowThreadProcessId(handle, out owner) != 0 && owner == (uint)pid)
+                {
+                    if (IsIconic(handle)) ShowWindowAsync(handle, 9);
+                    SetForegroundWindow(handle);
+                    active = GetForegroundWindow() == handle;
+                }
+                return Good(new { requested = true, processCreated = true, application = app,
+                    foreground = active, hint = active ? "Окно активно. Получите снимок перед вводом." :
+                    "Запуск ещё не подтверждён активным окном. Получите список окон и выберите нужное через windows_inspect, не запускайте повторно." });
+            }
         }
 
         static bool SameWindow(WindowRef window)
