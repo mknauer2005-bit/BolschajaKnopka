@@ -75,6 +75,30 @@ namespace BigButton
             try { dialog.ShowDialog(); } finally { key.Clear(); }
         }
 
+        async Task<HttpResponseMessage> GeminiSendWithRetry(string json, string key, CancellationToken token)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                token.ThrowIfCancellationRequested();
+                using (var request = new HttpRequestMessage(HttpMethod.Post, "https://generativelanguage.googleapis.com/v1beta/models/" + GeminiModel + ":generateContent"))
+                {
+                    request.Headers.Add("x-goog-api-key", key);
+                    request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+                    var response = await GeminiHttp.SendAsync(request, token);
+                    int code = (int)response.StatusCode;
+                    if ((code != 503 && code != 502 && code != 504) || attempt >= 2) return response;
+                    TimeSpan delay = TimeSpan.FromSeconds(attempt == 0 ? 2 : 5);
+                    if (response.Headers.RetryAfter != null && response.Headers.RetryAfter.Delta.HasValue &&
+                        response.Headers.RetryAfter.Delta.Value > delay)
+                        delay = response.Headers.RetryAfter.Delta.Value;
+                    if (delay > TimeSpan.FromSeconds(30)) return response;
+                    response.Dispose();
+                    status.Text = "Сервис занят. Повторяю запрос...";
+                    await Task.Delay(delay, token);
+                }
+            }
+        }
+
         async Task<string> GeminiConverseAsync(List<Dictionary<string, object>> history, CancellationToken token)
         {
             byte[] plain = ProtectedData.Unprotect(File.ReadAllBytes(GeminiPath), null, DataProtectionScope.CurrentUser);
@@ -99,13 +123,11 @@ namespace BigButton
                             tools = new[] { new { functionDeclarations = GeminiDeclarations(serializer) } },
                             generationConfig = new { maxOutputTokens = 1024 }
                         };
-                        using (var request = new HttpRequestMessage(HttpMethod.Post, "https://generativelanguage.googleapis.com/v1beta/models/" + GeminiModel + ":generateContent"))
                         {
-                            request.Headers.Add("x-goog-api-key", Encoding.UTF8.GetString(plain));
-                            request.Content = new StringContent(serializer.Serialize(body), Encoding.UTF8, "application/json");
-                            using (var response = await GeminiHttp.SendAsync(request, ct))
+                            using (var response = await GeminiSendWithRetry(serializer.Serialize(body), Encoding.UTF8.GetString(plain), ct))
                             {
                                 int code = (int)response.StatusCode;
+                                if (code == 503 || code == 502 || code == 504) throw new PlanException("Google временно занят. Я не смог закончить задачу. Скажите, что делать дальше.");
                                 if (code == 429) throw new PlanException("Лимит Gemini исчерпан. Попробуйте позже.");
                                 if (code == 401 || code == 403) throw new PlanException("Gemini отклонил ключ или доступ.");
                                 if (!response.IsSuccessStatusCode) throw new PlanException("Gemini отклонил запрос. HTTP " + code);
