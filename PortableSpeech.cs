@@ -22,8 +22,8 @@ namespace BigButton
         Task capture = Task.FromResult(true);
 
         public bool Available { get { return File.Exists(Path.Combine(Root, "libvosk.dll")) && Directory.Exists(ModelPath); } }
-        public bool HasVoice { get { return File.Exists(PiperPath) && File.Exists(VoicePath); } }
-        static string VoicePath { get { return Path.Combine(Root, "ru_RU-irina-medium.onnx"); } }
+        public bool HasVoice { get { return File.Exists(PiperPath) && File.Exists(VoicePath) && File.Exists(VoicePath + ".json"); } }
+        static string VoicePath { get { return Path.Combine(Root, "ru_RU-dmitri-medium.onnx"); } }
 
         public Task StartAsync(Action<string, float> result, Action failure)
         {
