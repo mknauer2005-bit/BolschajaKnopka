@@ -1,0 +1,314 @@
+﻿using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace BigButton
+{
+    static class Program
+    {
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            string mode = args.Length == 1 ? args[0] : "";
+            if (mode == "--self-test") return SelfTest.Run();
+            if (mode == "--preflight-agent") return SelfTest.CheckAgent();
+            if (mode == "--desktop-tools-test") return SelfTest.CheckDesktop();
+            if (mode == "--mcp-test") return McpTest.Run();
+            if (mode == "--enable-startup" || mode == "--disable-startup")
+            {
+                try { StartupSettings.SetEnabled(mode == "--enable-startup"); return 0; }
+                catch { return 1; }
+            }
+            if (args.Length == 2 && args[0] == "--speech-file-test")
+            {
+                try
+                {
+                    string words = PortableSpeech.RecognizeFile(args[1]);
+                    File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "speech-test.txt"), words);
+                    return words.Length > 0 ? 0 : 1;
+                }
+                catch { return 1; }
+            }
+            if (mode == "--voice-device-test")
+            {
+                try
+                {
+                    Task.Run(async () =>
+                    {
+                        using (var voice = new PortableSpeech())
+                        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                        {
+                            await voice.SpeakAsync("Здравствуйте. Проверка русского голоса.", timeout.Token);
+                            await voice.StartAsync((words, confidence) => { }, () => { });
+                            await Task.Delay(350, timeout.Token);
+                            await voice.StopAsync();
+                        }
+                    }).GetAwaiter().GetResult();
+                    return 0;
+                }
+                catch { return 1; }
+            }
+            using (var mutex = new Mutex(false, @"Local\BigButtonDemoWindow"))
+            {
+                try { if (!mutex.WaitOne(0)) return 0; }
+                catch (AbandonedMutexException) { }
+                try
+                {
+                    var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+                    app.DispatcherUnhandledException += (sender, e) =>
+                    {
+                        e.Handled = true;
+                        TechnicalLog.Write("dispatcher_failure");
+                        app.Shutdown(1);
+                    };
+                    var window = new MainWindow();
+                    if (mode == "--smoke-test") window.ContentRendered += (s, e) => window.RunSmokeTest();
+                    if (mode == "--chat-launch-test") window.ContentRendered += (s, e) =>
+                    {
+                        bool opened = window.OpenChat();
+                        Application.Current.Shutdown(opened ? 0 : 1);
+                    };
+                    TechnicalLog.Write("started_stage3");
+                    return app.Run(window);
+                }
+                catch { TechnicalLog.Write("startup_failure"); return 1; }
+                finally { mutex.ReleaseMutex(); }
+            }
+        }
+    }
+
+    sealed partial class MainWindow : Window
+    {
+        static readonly Brush Paper = new SolidColorBrush(Color.FromRgb(242, 245, 239));
+        static readonly Brush Ink = new SolidColorBrush(Color.FromRgb(23, 40, 34));
+        readonly TextBlock status;
+        readonly Button big;
+        readonly Button taskButton;
+        readonly Window floating;
+        bool closing;
+
+        public MainWindow()
+        {
+            Title = "Большая кнопка";
+            WindowStyle = WindowStyle.None;
+            WindowState = WindowState.Maximized;
+            ResizeMode = ResizeMode.NoResize;
+            Background = Paper;
+            Foreground = Ink;
+            FontFamily = new FontFamily("Segoe UI");
+            UseLayoutRounding = true;
+            var shell = new DockPanel();
+            var controls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(12, 8, 12, 4) };
+            taskButton = WindowButton("Поручить задачу");
+            taskButton.Click += (s, e) => TaskButtonPressed();
+            var minimize = WindowButton("Свернуть");
+            minimize.Click += (s, e) => WindowState = WindowState.Minimized;
+            var close = WindowButton("Закрыть");
+            close.Click += (s, e) => Close();
+            controls.Children.Add(taskButton);
+            controls.Children.Add(minimize);
+            controls.Children.Add(close);
+            DockPanel.SetDock(controls, Dock.Top);
+            shell.Children.Add(controls);
+
+            var panel = new StackPanel { Width = 1000, VerticalAlignment = VerticalAlignment.Center };
+            panel.Children.Add(Label("Большая кнопка", 60));
+            big = RoundButton();
+            big.Click += (s, e) => OpenChat();
+            big.Margin = new Thickness(0, 38, 0, 34);
+            panel.Children.Add(big);
+            status = Label("Нажмите кнопку, чтобы поговорить", 45);
+            status.MinHeight = 110;
+            panel.Children.Add(status);
+            shell.Children.Add(new Viewbox { Child = panel, Margin = new Thickness(27), Stretch = Stretch.Uniform });
+            Content = shell;
+
+            var companion = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6) };
+            var back = WindowButton("Домой");
+            back.Click += (s, e) => ReturnHome();
+            var task = WindowButton("Задача");
+            task.Click += (s, e) => { RestoreMain(); TaskButtonPressed(); };
+            companion.Children.Add(back);
+            companion.Children.Add(task);
+            var companionPanel = new StackPanel { Width = 310 };
+            var instructions = Label("Нажмите значок голоса в ChatGPT.", 19);
+            instructions.Margin = new Thickness(12, 8, 12, 0);
+            companionPanel.Children.Add(instructions);
+            companion.HorizontalAlignment = HorizontalAlignment.Center;
+            companionPanel.Children.Add(companion);
+            floating = new Window
+            {
+                Title = "Помощник", ShowInTaskbar = false, Topmost = true, ShowActivated = false,
+                ResizeMode = ResizeMode.NoResize, WindowStyle = WindowStyle.None,
+                SizeToContent = SizeToContent.WidthAndHeight, Background = Paper, Foreground = Ink, Content = companionPanel
+            };
+            AutomationProperties.SetName(big, "Открыть обычный разговор ChatGPT");
+            Loaded += (s, e) => big.Focus();
+            PreviewKeyDown += (s, e) =>
+            {
+                if (e.Key == Key.F12 && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+                { OwnerSettings(); e.Handled = true; }
+                else if (e.Key == Key.Escape)
+                { if (IsTaskActive) StopTask(); else if (mcp != null) { StopMcp(); status.Text = "Доступ MCP остановлен."; } else ReturnHome(); e.Handled = true; }
+            };
+            Closed += (s, e) =>
+            {
+                closing = true;
+                StopMcp();
+                CancelTask();
+                CloseHint();
+                portable.Dispose();
+                fallbackSpeech.Dispose();
+                floating.Close();
+            };
+        }
+
+        static TextBlock Label(string text, int size)
+        {
+            return new TextBlock { Text = text, FontSize = size, FontWeight = FontWeights.SemiBold,
+                TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        }
+
+        static Button WindowButton(string text)
+        {
+            return new Button { Content = text, FontSize = 21, Padding = new Thickness(14, 5, 14, 5), Margin = new Thickness(5, 0, 0, 0) };
+        }
+
+        static Button RoundButton()
+        {
+            var border = new FrameworkElementFactory(typeof(Border));
+            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(145));
+            border.SetValue(Border.BackgroundProperty, new SolidColorBrush(Color.FromRgb(181, 20, 36)));
+            border.SetValue(Border.BorderBrushProperty, Brushes.White);
+            border.SetValue(Border.BorderThicknessProperty, new Thickness(6));
+            var content = new FrameworkElementFactory(typeof(ContentPresenter));
+            content.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            content.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+            border.AppendChild(content);
+            var template = new ControlTemplate(typeof(Button)) { VisualTree = border };
+            var focused = new Trigger { Property = IsKeyboardFocusedProperty, Value = true };
+            focused.Setters.Add(new Setter(OpacityProperty, .9));
+            template.Triggers.Add(focused);
+            return new Button { Width = 290, Height = 290, Template = template, Cursor = Cursors.Hand,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Content = new TextBlock { Text = "●", FontSize = 72, Foreground = Brushes.White } };
+        }
+
+        internal bool OpenChat()
+        {
+            CancelTask();
+            CloseHint();
+            try
+            {
+                OfficialChat.Open(OfficialChat.Home);
+                status.Text = "В ChatGPT выберите «Чат» и нажмите кнопку разговора.";
+                Rect work = SystemParameters.WorkArea;
+                floating.Left = work.Right - 327;
+                floating.Top = work.Bottom - 118;
+                floating.Show();
+                WindowState = WindowState.Minimized;
+                TechnicalLog.Write("ordinary_chat_handoff");
+                return true;
+            }
+            catch
+            {
+                RestoreMain();
+                status.Text = "Не получилось открыть ChatGPT. Проверьте интернет.";
+                TechnicalLog.Write("ordinary_chat_handoff_failed");
+                return false;
+            }
+        }
+
+        void RestoreMain()
+        {
+            if (closing) return;
+            floating.Hide();
+            WindowState = WindowState.Maximized;
+            Topmost = true;
+            Activate();
+            Topmost = false;
+        }
+
+        void ReturnHome()
+        {
+            CancelTask();
+            CloseHint();
+            RestoreMain();
+            status.Text = "Нажмите кнопку, чтобы поговорить";
+            big.Focus();
+        }
+
+        void OwnerSettings()
+        {
+            var panel = new StackPanel { Margin = new Thickness(22) };
+            var dialog = new Window { Owner = this, Title = "Для владельца", Width = 650,
+                SizeToContent = SizeToContent.Height, Content = panel, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+            var startup = new CheckBox { Content = "Запускать вместе с Windows", Margin = new Thickness(0, 8, 0, 12) };
+            try { startup.IsChecked = StartupSettings.IsEnabled(); } catch { startup.IsEnabled = false; }
+            var result = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
+            startup.Click += (s, e) =>
+            {
+                try { StartupSettings.SetEnabled(startup.IsChecked == true); }
+                catch { result.Text = "Не получилось изменить автозапуск."; }
+            };
+            panel.Children.Add(startup);
+            panel.Children.Add(new TextBlock { Text = "Красная кнопка открывает обычный ChatGPT. Управляющие задачи отправляются отдельно и расходуют общий лимит Work и Codex. Подключение для задач: " + (plan.Connected ? "сохранено." : "требуется."),
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) });
+            AddSetting(panel, "Разрешить подписку для управляющих задач", () => { dialog.Close(); ConnectTaskAccount(); });
+            AddSetting(panel, "Указать установленный Codex CLI", () =>
+            {
+                var chooser = new Microsoft.Win32.OpenFileDialog { Filter = "Codex CLI (codex.exe)|codex.exe", CheckFileExists = true };
+                if (chooser.ShowDialog(dialog) != true) return;
+                try { CodexGuide.SetExecutable(chooser.FileName); result.Text = "Путь сохранён. Перед отправкой задачи проверяются ограничения."; }
+                catch { result.Text = "Не удалось сохранить путь."; }
+            });
+            AddSetting(panel, mcp == null ? "Включить локальный MCP на 30 минут" : "Остановить локальный MCP", () =>
+            {
+                dialog.Close();
+                if (mcp == null) StartMcp();
+                else { StopMcp(); status.Text = "Доступ MCP остановлен."; }
+            });
+            AddSetting(panel, "Настройки расхода подписки", () => OfficialChat.Open(OfficialChat.Usage));
+            AddSetting(panel, "Справка по Computer Use в ChatGPT Desktop", () => OfficialChat.Open(OfficialChat.ComputerUseGuide));
+            panel.Children.Add(result);
+            dialog.ShowDialog();
+        }
+
+        static void AddSetting(Panel panel, string title, Action run)
+        {
+            var button = new Button { Content = title, Margin = new Thickness(0, 4, 0, 4), Padding = new Thickness(8) };
+            button.Click += (s, e) => run();
+            panel.Children.Add(button);
+        }
+
+        internal void RunSmokeTest()
+        {
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "smoke.txt");
+            try
+            {
+                if (!IsVisible || ActualWidth < 300 || ActualHeight < 300) throw new InvalidOperationException();
+                File.WriteAllLines(path, new[] {
+                    "WPF rendered: " + ActualWidth + "x" + ActualHeight,
+                    "Ordinary chat destination: " + OfficialChat.Home.AbsoluteUri,
+                    "Windows system volume: " + Audio.Change(0),
+                    "Autostart: " + StartupSettings.IsEnabled()
+                });
+                Application.Current.Shutdown(0);
+            }
+            catch { Application.Current.Shutdown(1); }
+        }
+    }
+}
+
+
+
+
+

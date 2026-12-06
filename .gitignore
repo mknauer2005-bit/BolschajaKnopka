@@ -1,0 +1,11 @@
+﻿# Default deny: only reviewed source and documentation are tracked.
+/*
+!/.gitignore
+!/README.md
+!/ROADMAP.md
+!/CHANGELOG.md
+!/LICENSE
+!/*.cs
+!/build.ps1
+!/Start-TunnelTest.ps1
+/Commands.cs

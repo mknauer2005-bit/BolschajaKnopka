@@ -1,0 +1,212 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+
+namespace BigButton
+{
+    sealed partial class MainWindow
+    {
+        readonly ChatGptPlan plan = new ChatGptPlan();
+        readonly PortableSpeech portable = new PortableSpeech();
+        readonly LocalSpeech fallbackSpeech = new LocalSpeech();
+        CancellationTokenSource taskSession;
+        bool submitted;
+        bool connecting;
+        Window hint;
+
+        bool IsTaskActive { get { return taskSession != null; } }
+
+        async void TaskButtonPressed()
+        {
+            if (IsTaskActive) { StopTask(); return; }
+            if (connecting) return;
+            if (!plan.Connected)
+            {
+                status.Text = "Владелец ещё не подключил подписку для задач.";
+                return;
+            }
+            if (!CodexGuide.IsEnabled)
+            {
+                status.Text = "Владелец ещё не указал установленный Codex.";
+                return;
+            }
+            var session = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            taskSession = session;
+            var token = session.Token;
+            token.Register(() => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (session == taskSession) FinishTask(session, "Время выполнения задачи вышло.");
+            })));
+            taskButton.Content = "Стоп";
+            submitted = false;
+            status.Text = "Проверяю возможность выполнить задачу.";
+            try
+            {
+                await CodexGuide.CheckFeatures(token);
+                status.Text = "Скажите, что нужно сделать.";
+                await portable.StopAsync();
+                await SpeakAsync(status.Text, token);
+                if (session != taskSession || session.IsCancellationRequested) return;
+                Action<string, float> recognized = (utterance, confidence) => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (session == taskSession && confidence >= .60f) OnTaskSpeech(session, utterance);
+                }));
+                Action failed = () => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (session == taskSession && !submitted) ShowTaskText(session);
+                }));
+                if (portable.Available)
+                {
+                    try { await portable.StartAsync(recognized, failed); }
+                    catch (OperationCanceledException) { throw; }
+                    catch
+                    { if (session == taskSession) ShowTaskText(session); }
+                }
+                else if (!fallbackSpeech.Start(recognized, failed)) ShowTaskText(session);
+            }
+            catch (PlanException)
+            {
+                TechnicalLog.Write("codex_action_preflight_blocked");
+                FinishTask(session, "Не могу безопасно поручить эту задачу. Попросите владельца проверить настройки.");
+            }
+            catch (OperationCanceledException) { FinishTask(session, "Задача остановлена."); }
+            catch { FinishTask(session, "Не получилось подготовить управляющего помощника."); }
+        }
+
+        void ShowTaskText(CancellationTokenSource session)
+        {
+            if (session != taskSession || submitted) return;
+            var panel = new StackPanel { Margin = new Thickness(18) };
+            panel.Children.Add(new TextBlock { Text = "Микрофон недоступен. Напишите одну задачу.", FontSize = 21 });
+            var text = new TextBox { MaxLength = 800, TextWrapping = TextWrapping.Wrap, FontSize = 21, MinHeight = 75, Margin = new Thickness(0, 10, 0, 10) };
+            panel.Children.Add(text);
+            var button = new Button { Content = "Поручить", IsDefault = true, Padding = new Thickness(10) };
+            panel.Children.Add(button);
+            var dialog = new Window { Title = "Поручить задачу", Owner = this, Width = 530,
+                SizeToContent = SizeToContent.Height, Content = panel, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+            button.Click += (s, e) => { if (!String.IsNullOrWhiteSpace(text.Text)) { dialog.DialogResult = true; } };
+            dialog.Loaded += (s, e) => text.Focus();
+            if (dialog.ShowDialog() == true) OnTaskSpeech(session, text.Text);
+            else FinishTask(session, "Задача отменена.");
+        }
+
+        async void OnTaskSpeech(CancellationTokenSource session, string words)
+        {
+            if (session != taskSession || session.IsCancellationRequested) return;
+            string task = (words ?? "").Trim().TrimEnd('.', '!', '?').Trim();
+            if (String.Equals(task, "Стоп", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(task, "Остановись", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(task, "Отмена", StringComparison.OrdinalIgnoreCase)) { StopTask(); return; }
+            if (submitted || task.Length < 3) return;
+            submitted = true;
+            var token = session.Token;
+            status.Text = "Выполняю задачу. Можно сказать «Стоп».";
+            var tools = new WindowsTools(
+                question => MessageBox.Show(this, question, "Большая кнопка", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes,
+                ShowHint);
+            string result;
+            try
+            {
+                result = await Task.Run(() => CodexGuide.RunTaskAsync(plan, task,
+                    (name, args, ct) => Dispatcher.InvokeAsync(() => tools.Execute(name, args, ct), System.Windows.Threading.DispatcherPriority.Normal, ct).Task,
+                    token));
+            }
+            catch (PlanException ex) { result = ex.Message; }
+            catch (OperationCanceledException) { result = "Задача остановлена."; }
+            catch
+            {
+                TechnicalLog.Write("codex_action_failed");
+                result = "Не получилось выполнить или проверить задачу.";
+            }
+            if (session != taskSession) return;
+            StopInput();
+            status.Text = result;
+            try
+            {
+                await portable.StopAsync();
+                await SpeakAsync(result, token);
+            }
+            catch (OperationCanceledException) { }
+            catch { TechnicalLog.Write("voice_output_failed"); }
+            FinishTask(session, result);
+        }
+
+        async Task SpeakAsync(string words, CancellationToken token)
+        {
+            if (portable.HasVoice)
+                await portable.SpeakAsync(words.Length <= 800 ? words : words.Substring(0, 800), token);
+            else if (fallbackSpeech.HasVoice)
+                await fallbackSpeech.SpeakToEndAsync(words, token);
+        }
+
+        void StopInput()
+        {
+            portable.Stop();
+            fallbackSpeech.Stop();
+            fallbackSpeech.Quiet();
+        }
+
+        void FinishTask(CancellationTokenSource session, string message)
+        {
+            if (session != taskSession) return;
+            CancelTask();
+            if (!closing) status.Text = message;
+        }
+
+        void CancelTask()
+        {
+            var active = taskSession;
+            taskSession = null;
+            submitted = false;
+            if (active != null) { active.Cancel(); active.Dispose(); }
+            StopInput();
+            taskButton.Content = "Поручить задачу";
+        }
+
+        void StopTask()
+        {
+            CancelTask();
+            CloseHint();
+            status.Text = "Задача остановлена.";
+            TechnicalLog.Write("local_stop");
+        }
+
+        void ShowHint(DesktopGuide.Target target)
+        {
+            CloseHint();
+            hint = DesktopGuide.Show(target);
+            if (hint == null) throw new InvalidOperationException();
+            hint.Closed += (s, e) => hint = null;
+            TechnicalLog.Write("desktop_hint_shown");
+        }
+
+        void CloseHint()
+        {
+            if (hint != null) hint.Close();
+        }
+
+        async void ConnectTaskAccount()
+        {
+            if (connecting || IsTaskActive) return;
+            if (MessageBox.Show(this, "Подключение используется для отдельных управляющих задач. Они расходуют общий лимит Work и Codex. Подключить аккаунт?",
+                "Подписка для задач", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            connecting = true;
+            try
+            {
+                using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4)))
+                    await plan.ConnectAsync(timeout.Token);
+                status.Text = "Подписка для управляющих задач подключена.";
+                TechnicalLog.Write("plan_connected_actions_only");
+            }
+            catch (PlanException ex) { status.Text = ex.Message; }
+            catch { status.Text = "Не получилось подключить подписку для задач."; }
+            finally { connecting = false; RestoreMain(); }
+        }
+    }
+}
+
+
+
