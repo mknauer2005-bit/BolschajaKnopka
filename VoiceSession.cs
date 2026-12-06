@@ -78,6 +78,7 @@ namespace BigButton
                 return;
             }
             conversationHistory.Clear();
+            GoshaDiagnostics.Write("conversation_start", new { provider = GeminiConfigured ? "Gemini" : "ChatGPT", vision = GeminiVision.Enabled });
             var session = new CancellationTokenSource();
             conversation = session;
             conversationBusy = false;
@@ -117,7 +118,9 @@ namespace BigButton
             status.Text = "Я слушаю...";
             Action<string, float> recognized = (words, confidence) => Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (conversation == session && confidence >= .60f) QueueConversationSpeech(session, words);
+                if (conversation != session) return;
+                GoshaDiagnostics.Write("recognition", new { text = words, confidence = confidence, speaking = conversationSpeaking, accepted = confidence >= .60f });
+                if (confidence >= .60f) QueueConversationSpeech(session, words);
             }));
             Action failed = () => Dispatcher.BeginInvoke(new Action(() =>
             {
@@ -177,6 +180,7 @@ namespace BigButton
             var token = turn.Token;
             try
             {
+                GoshaDiagnostics.Write("user_turn", new { text = phrase, provider = GeminiConfigured ? "Gemini" : "ChatGPT" });
                 status.Text = "Вы: " + phrase + "\nДумаю...";
                 var request = new List<Dictionary<string, object>>(conversationHistory);
                 request.Add(new Dictionary<string, object> { {"role", "user"}, {"content", phrase} });
@@ -186,7 +190,8 @@ namespace BigButton
                 catch (PlanException ex) { failure = ex.Message; }
                 token.ThrowIfCancellationRequested();
                 if (conversation != session) return;
-                if (failure != null) answer = failure;
+                if (failure != null) { GoshaDiagnostics.Write("model_error", new { message = failure }); answer = failure; }
+                GoshaDiagnostics.Write("assistant_turn", new { text = answer });
                 conversationHistory.Add(request[request.Count - 1]);
                 conversationHistory.Add(new Dictionary<string, object> { {"role", "assistant"}, {"content", answer} });
                 while (conversationHistory.Count > 20) conversationHistory.RemoveRange(0, 2);
@@ -196,11 +201,13 @@ namespace BigButton
             }
             catch (OperationCanceledException)
             {
+                GoshaDiagnostics.Write("turn_cancelled", new { userCancelled = turn.IsCancellationRequested });
                 if (conversation == session && !turn.IsCancellationRequested)
                     status.Text = "Время ответа истекло. Скажите, продолжать ли.";
             }
-            catch
+            catch (Exception ex)
             {
+                GoshaDiagnostics.Write("turn_exception", new { type = ex.GetType().FullName, hresult = ex.HResult });
                 if (conversation == session) status.Text = "Не удалось продолжить разговор. Попробуйте ещё раз.";
             }
             finally
@@ -228,7 +235,7 @@ namespace BigButton
             if (conversationTimer != null) { conversationTimer.Stop(); conversationTimer = null; }
             if (conversationTurn != null) conversationTurn.Cancel();
             conversationHistory.Clear();
-            if (session != null) { session.Cancel(); session.Dispose(); StopInput(); }
+            if (session != null) { GoshaDiagnostics.Write("conversation_stop", new { stopped = true }); session.Cancel(); session.Dispose(); StopInput(); }
         }
 
         bool IsTaskActive { get { return taskSession != null; } }
@@ -350,6 +357,7 @@ namespace BigButton
 
         async Task SpeakAsync(string words, CancellationToken token)
         {
+            GoshaDiagnostics.Write("speech_output", new { text = words });
             if (portable.HasVoice)
                 await portable.SpeakAsync(words.Length <= 800 ? words : words.Substring(0, 800), token);
             else if (fallbackSpeech.HasVoice)
