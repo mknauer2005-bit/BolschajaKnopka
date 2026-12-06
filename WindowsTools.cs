@@ -21,7 +21,7 @@ namespace BigButton
 
     sealed class WindowsTools
     {
-        static readonly Regex Sensitive = new Regex(@"password|passkey|credential|login|sign.?in|bank|payment|purchase|checkout|account|credential|token|secret|delete|reset|format|shutdown|admin|парол|секрет|банк|плат[её]ж|оплат|купить|покупк|перевод средств|удал|сброс|форматир|войти|уч[её]тн", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        static readonly Regex Sensitive = new Regex(@"password|passkey|credential|login|sign.?in|bank|payment|purchase|checkout|account|credential|session.?key|api.?key|token|secret|delete|reset|format|shutdown|admin|парол|секрет|банк|плат[её]ж|оплат|купить|покупк|перевод средств|удал|сброс|форматир|войти|уч[её]тн", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly Regex ForbiddenApplication = new Regex(@"^(powershell|pwsh|cmd|wscript|cscript|mshta|regedit|mmc|wt|windowsterminal|taskmgr|control|rundll32|msiexec|certmgr|services|windowsdefender|securityhealth|credentialuibroker)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly string[] AllowedProtocols = { Uri.UriSchemeHttps };
         readonly Func<string, bool> confirm;
@@ -321,8 +321,7 @@ namespace BigButton
             using (var hive = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
             using (var paths = hive.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths"))
             {
-                if (paths == null) return Good(new string[0]);
-                foreach (string entry in paths.GetSubKeyNames())
+                foreach (string entry in paths == null ? new string[0] : paths.GetSubKeyNames())
                 {
                     string name = Path.GetFileNameWithoutExtension(entry);
                     if (ForbiddenApplication.IsMatch(name) || Sensitive.IsMatch(name)) continue;
@@ -335,13 +334,23 @@ namespace BigButton
                     }
                 }
             }
+            // Registered App Paths is not exhaustive. Include standard Windows
+            // desktop executables from the trusted system directory.
+            foreach (string name in new[] { "notepad", "calc", "mspaint", "explorer", "write" })
+            {
+                string path = Path.Combine(Environment.SystemDirectory, name + ".exe");
+                if (!File.Exists(path) && name == "explorer") path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                if (File.Exists(path)) applications[name] = path;
+            }
             return Good(applications.Keys.OrderBy(n => n).ToArray());
         }
 
         ToolResult Launch(string app, CancellationToken token)
         {
             string path;
-            if (!applications.TryGetValue(app, out path) || !File.Exists(path)) return Bad("Выберите программу из списка Windows.");
+            if (applications.Count == 0) ListApplications();
+            if (!applications.TryGetValue(app, out path) || !File.Exists(path))
+                return new ToolResult(false, new { reason = "Название не совпало с идентификатором установленной программы. Выберите точное имя из списка и повторите.", available = applications.Keys.OrderBy(n => n).ToArray() });
             if (!Confirm("Запустить программу «" + app + "»?", token)) return Bad("Запуск отменён пользователем.");
             using (var process = Process.Start(new ProcessStartInfo(path) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path) }))
                 return Good(new { requested = true, processCreated = process != null, hint = "Проверьте окно приложения перед сообщением об успехе." });
