@@ -97,14 +97,14 @@ namespace BigButton
             return new ToolResult(true, new { requested = true, verified = false, hint = "Получите новый снимок и проверьте результат." });
         }
 
-        internal static Frame Capture(CancellationToken token)
+        internal static Frame Capture(CancellationToken token, IntPtr allowedOwnWindow)
         {
             token.ThrowIfCancellationRequested();
             if (!Enabled) throw new InvalidOperationException("Владелец ещё не разрешил передачу изображения окна в Google.");
             IntPtr hwnd = GetForegroundWindow();
             uint pid;
-            if (hwnd == IntPtr.Zero || IsIconic(hwnd) || GetWindowThreadProcessId(hwnd, out pid) == 0 || pid == (uint)Process.GetCurrentProcess().Id)
-                throw new InvalidOperationException("Откройте нужное окно на экране.");
+            if (hwnd == IntPtr.Zero || IsIconic(hwnd) || GetWindowThreadProcessId(hwnd, out pid) == 0 || (pid == (uint)Process.GetCurrentProcess().Id && hwnd != allowedOwnWindow))
+                throw new InvalidOperationException("Активное окно недоступно для снимка. Откройте обычное окно; настройки помощника не передаются.");
             using (var app = Process.GetProcessById((int)pid))
             {
                 if (Private.IsMatch(app.ProcessName) || Regex.IsMatch(app.ProcessName, @"^(powershell|pwsh|cmd|regedit|mmc|wt|windowsterminal|taskmgr|control|credentialuibroker)$", RegexOptions.IgnoreCase))
