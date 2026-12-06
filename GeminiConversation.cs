@@ -112,11 +112,12 @@ namespace BigButton
                     parts = new[] { new { text = Convert.ToString(m["content"]) } }
                 }).ToList();
                 ResetGeminiDesktop();
-                GoshaDiagnostics.Write("agent_build", new { revision = "desktop-focus-5", tools = "desktop_look,desktop_point,desktop_click,desktop_move,desktop_scroll,desktop_key,desktop_type" });
+                GoshaDiagnostics.Write("agent_build", new { revision = "speech-diagnostics-6", tools = "desktop_look,desktop_point,desktop_click,desktop_move,desktop_scroll,desktop_key,desktop_type" });
                 int failures = 0;
                 var attempted = new HashSet<string>();
                 var turnActions = new List<string>();
                 string lastFailure = null;
+                string lastReason = null;
                 using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
                     deadline.CancelAfter(TimeSpan.FromMinutes(3));
@@ -197,7 +198,14 @@ namespace BigButton
                                     else result = ExecuteGeminiDesktop(name, args, ct);
                                     GoshaDiagnostics.Write("tool_result", new { name = name, success = result.Success, data = result.Data });
                                     if (name != "desktop_look") turnActions.Add(name + ": " + (result.Success ? "success" : "failed"));
-                                    if (!result.Success) { blocked = true; failures++; lastFailure = serializer.Serialize(result.Data); }
+                                    if (!result.Success && !pointed)
+                                    {
+                                        blocked = true; failures++; lastFailure = serializer.Serialize(result.Data);
+                                        var detail = serializer.Deserialize<Dictionary<string, object>>(lastFailure);
+                                        object reason;
+                                        lastReason = detail != null && detail.TryGetValue("reason", out reason) ? Convert.ToString(reason) :
+                                            "Windows не подтвердила результат действия " + name + ".";
+                                    }
                                     if (result.Success && (name == "desktop_point" || name == "windows_hint")) pointed = true;
                                     var reply = new Dictionary<string, object> {
                                         {"name", name}, {"response", new { success = result.Success, data = result.Data }}
@@ -213,12 +221,12 @@ namespace BigButton
                                 }
                                 contents.Add(new { role = "user", parts = results });
                                 if (pointed) return "Я показал стрелкой на экране. Посмотрите на выделенное место.";
-                                if (failures >= 3) { GoshaDiagnostics.Write("agent_limit", new { failures = failures, reason = lastFailure, actions = turnActions }); return "Тома, не получилось завершить эту задачу. Давай попробуем другой способ."; }
+                                if (failures >= 3) { GoshaDiagnostics.Write("agent_limit", new { failures = failures, reason = lastFailure, actions = turnActions }); return "Тома, не получилось закончить задачу. Причина: " + lastReason; }
                                 await Task.Delay(350, ct);
                             }
                         }
                     }
-                    return "Я достиг предела действий за один запрос. Скажите, продолжать ли.";
+                    return "Тома, я достиг предела действий за одну задачу." + (String.IsNullOrEmpty(lastReason) ? "" : " Последнее препятствие: " + lastReason);
                 }
             }
             finally { Array.Clear(plain,0,plain.Length); }
