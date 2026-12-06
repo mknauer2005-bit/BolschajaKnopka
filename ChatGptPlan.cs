@@ -260,7 +260,7 @@ namespace BigButton
             string selected = await ModelAsync(access, token);
             var body = new Dictionary<string, object> {
                 {"model", selected}, {"input", history}, {"store", false}, {"stream", true},
-                {"instructions", "Ты доброжелательный русскоязычный голосовой помощник пожилого человека. Отвечай коротко, понятно, без Markdown. Не утверждай, что выполнил действие на компьютере: в этом тесте доступен только разговор."}
+                {"instructions", "Тебя зовут Гоша. Ты доброжелательный русскоязычный голосовой помощник пожилого человека. Говори о себе в мужском роде. Отвечай коротко, понятно, без Markdown. Не утверждай, что выполнил действие на компьютере: в этом тесте доступен только разговор."}
             };
             using (var request = Authorized(HttpMethod.Post, "/responses", access))
             {
