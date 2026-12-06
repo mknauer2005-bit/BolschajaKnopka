@@ -180,16 +180,26 @@ namespace BigButton
             if (!windows.TryGetValue(id, out window) || !SameWindow(window)) return Bad("Список окон изменился. Получите его снова.");
             var root = AutomationElement.FromHandle(window.Handle);
             if (Sensitive.IsMatch(root.Current.Name ?? "")) return Bad("Это окно может содержать конфиденциальные данные.");
+            elements.Clear();
             if (approved == null || approved.Handle != window.Handle || approved.ProcessId != window.ProcessId)
             {
+                approved = null;
                 if (!Confirm("Показать помощнику кнопки окна «" + window.App + "»?", token)) return Bad("Доступ к окну отклонён пользователем.");
-                approved = window;
             }
+            // The consent dialog can steal focus. Restore only the exact consented window.
+            if (!SameWindow(window)) return Bad("Выбранное окно закрыто или изменилось.");
             if (IsIconic(window.Handle)) ShowWindowAsync(window.Handle, 9);
-            if (GetForegroundWindow() != window.Handle && !SetForegroundWindow(window.Handle))
-                return Bad("Windows не сделала окно активным. Попросите пользователя показать это окно.");
-            if (GetForegroundWindow() != window.Handle || Sensitive.IsMatch(root.Current.Name ?? "")) return Bad("Проверьте активное окно.");
-            elements.Clear();
+            if (GetForegroundWindow() != window.Handle) SetForegroundWindow(window.Handle);
+            for (int attempt = 0; attempt < 10 && GetForegroundWindow() != window.Handle; attempt++)
+            {
+                token.ThrowIfCancellationRequested();
+                Thread.Sleep(40);
+            }
+            if (!SameWindow(window) || GetForegroundWindow() != window.Handle)
+                return Bad("Вернитесь в выбранное окно и повторите запрос.");
+            root = AutomationElement.FromHandle(window.Handle);
+            if (Sensitive.IsMatch(root.Current.Name ?? "")) return Bad("Это окно может содержать конфиденциальные данные.");
+            approved = window;
             int seen = 0;
             Collect(root, window, DesktopGuide.WindowBounds(window.Handle), 0, ref seen);
             return Good(elements.Select(entry => new { control = entry.Key,
