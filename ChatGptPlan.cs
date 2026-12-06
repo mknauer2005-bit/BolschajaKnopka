@@ -259,7 +259,7 @@ namespace BigButton
             string access = await AccessAsync(token);
             string selected = await ModelAsync(access, token);
             var body = new Dictionary<string, object> {
-                {"model", selected}, {"input", history}, {"store", false},
+                {"model", selected}, {"input", history}, {"store", false}, {"stream", false},
                 {"instructions", "Ты доброжелательный русскоязычный голосовой помощник пожилого человека. Отвечай коротко, понятно, без Markdown. Не утверждай, что выполнил действие на компьютере: в этом тесте доступен только разговор."}
             };
             using (var request = Authorized(HttpMethod.Post, "/responses", access))
@@ -298,7 +298,30 @@ namespace BigButton
             if ((int)response.StatusCode == 429 || IsLimit(body)) return new PlanException("Лимит подписки исчерпан или временно недоступен.");
             if ((int)response.StatusCode == 403) return new PlanException("ChatGPT отклонил доступ для этого подключения.");
             if ((int)response.StatusCode == 401) return new PlanException("Попросите владельца повторно подключить ChatGPT.");
-            return new PlanException("Сейчас ChatGPT недоступен.");
+            string detail = "HTTP " + (int)response.StatusCode;
+            try
+            {
+                var parsed = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(body);
+                object raw;
+                if (parsed.TryGetValue("error", out raw))
+                {
+                    var error = raw as Dictionary<string, object>;
+                    if (error != null)
+                    {
+                        foreach (string field in new[] { "code", "type", "param" })
+                        {
+                            string value = Text(error, field);
+                            if (!String.IsNullOrEmpty(value) && value.Length <= 80 &&
+                                System.Text.RegularExpressions.Regex.IsMatch(value, @"^[a-zA-Z0-9_.\[\]-]+$") &&
+                                !value.StartsWith("sk-", StringComparison.OrdinalIgnoreCase))
+                                detail += " " + field + "=" + value;
+                        }
+                    }
+                }
+            }
+            catch { }
+            TechnicalLog.Write("plan_request_failure " + detail);
+            return new PlanException("ChatGPT отклонил запрос. " + detail);
         }
 
         static bool IsLimit(string value) { return value.Contains("subscription_sharing_usage_limit_exceeded") || value.Contains("subscription_sharing_usage_unavailable"); }
