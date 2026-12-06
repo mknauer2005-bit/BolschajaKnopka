@@ -33,11 +33,30 @@ namespace BigButton
             panel.Children.Add(key);
             var result = new TextBlock { TextWrapping = TextWrapping.Wrap };
             var save = new Button { Content = "Сохранить ключ и выбрать Gemini", Margin = new Thickness(0,10,0,5) };
-            save.Click += (s,e) => {
-                string value = key.Password.Trim();
-                if (value.Length < 20 || value.Length > 200 || !System.Text.RegularExpressions.Regex.IsMatch(value, @"^[A-Za-z0-9_-]+$")) { result.Text = "Проверьте ключ."; return; }
+            save.Click += async (s,e) => {
+                string value = key.Password.Trim().Trim('\uFEFF', '\u200B', '\u200E', '\u200F').Trim();
+                if (value.Length >= 2 && ((value[0] == '"' && value[value.Length - 1] == '"') ||
+                    (value[0] == '\'' && value[value.Length - 1] == '\'')))
+                    value = value.Substring(1, value.Length - 2).Trim();
+                if (value.Length == 0) { result.Text = "Поле ключа пустое. Скопируйте сам ключ в Google AI Studio."; return; }
+                if (value.Length > 4096 || value.Any(c => c < 33 || c > 126))
+                { result.Text = "Вставлен не один ключ. Скопируйте полный ключ без пробелов, названия проекта и других строк. Получено символов: " + value.Length; return; }
+                save.IsEnabled = false;
+                result.Text = "Проверяю ключ в Google...";
                 byte[] plain = Encoding.UTF8.GetBytes(value);
                 try {
+                    using (var request = new HttpRequestMessage(HttpMethod.Get, "https://generativelanguage.googleapis.com/v1beta/models/" + GeminiModel))
+                    {
+                        request.Headers.Add("x-goog-api-key", value);
+                        using (var response = await GeminiHttp.SendAsync(request))
+                        {
+                            if (!response.IsSuccessStatusCode)
+                            {
+                                result.Text = "Google не подтвердил доступ к модели. HTTP " + (int)response.StatusCode + ". Получено символов: " + value.Length;
+                                return;
+                            }
+                        }
+                    }
                     Directory.CreateDirectory(Path.GetDirectoryName(GeminiPath));
                     string temp = GeminiPath + ".tmp";
                     File.WriteAllBytes(temp, ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser));
@@ -45,8 +64,8 @@ namespace BigButton
                     key.Clear();
                     dialog.Close();
                     status.Text = "Gemini выбран. Нажмите красную кнопку.";
-                } catch { result.Text = "Не удалось сохранить ключ."; }
-                finally { Array.Clear(plain,0,plain.Length); }
+                } catch { result.Text = "Не удалось проверить или сохранить ключ. Проверьте подключение к интернету."; }
+                finally { Array.Clear(plain,0,plain.Length); save.IsEnabled = true; }
             };
             panel.Children.Add(save);
             var remove = new Button { Content = "Удалить ключ Gemini и вернуться к ChatGPT" };
