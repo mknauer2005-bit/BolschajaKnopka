@@ -62,6 +62,7 @@ namespace BigButton
         string pendingSpeech = "";
         DateTime lastSpeech;
         bool conversationSpeaking;
+        bool pendingUncertain;
         static readonly string[] GoshaGreetings = {
             "Привет, Тома! Я тебя слушаю.",
             "Здравствуй, Тома! Я на связи.",
@@ -116,7 +117,7 @@ namespace BigButton
             conversationBusy = false;
             conversationSpeaking = false;
             pendingSpeech = "";
-            lastSpoken = ""; echoUntil = DateTime.MinValue;
+            lastSpoken = ""; echoUntil = DateTime.MinValue; pendingUncertain = false;
             try
             {
                 await portable.StopAsync();
@@ -154,8 +155,16 @@ namespace BigButton
                 if (conversation != session) return;
                 bool echo = IsSpeechEcho(words);
                 bool accepted = confidence >= .60f && !echo;
-                GoshaDiagnostics.Write("recognition", new { text = words, confidence = confidence, speaking = conversationSpeaking, echo = echo, accepted = accepted });
+                bool uncertain = confidence < .60f && !echo && !conversationSpeaking &&
+                    !conversationBusy && DateTime.UtcNow > echoUntil && !String.IsNullOrWhiteSpace(words);
+                GoshaDiagnostics.Write("recognition", new { text = words, confidence = confidence, speaking = conversationSpeaking, echo = echo, accepted = accepted, uncertain = uncertain });
                 if (accepted) QueueConversationSpeech(session, words);
+                else if (uncertain)
+                {
+                    pendingUncertain = true;
+                    lastSpeech = DateTime.UtcNow;
+                    status.Text = "Не всё расслышал. Продолжайте говорить.";
+                }
             }));
             Action failed = () => Dispatcher.BeginInvoke(new Action(() =>
             {
@@ -171,13 +180,44 @@ namespace BigButton
             conversationTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
             conversationTimer.Tick += (s,e) =>
             {
-                if (conversation != session || conversationBusy || pendingSpeech.Length == 0) return;
+                if (conversation != session || conversationBusy || (pendingSpeech.Length == 0 && !pendingUncertain)) return;
                 if ((DateTime.UtcNow - lastSpeech).TotalMilliseconds < 2200) return;
                 string phrase = pendingSpeech;
-                pendingSpeech = "";
-                ConversationSpeech(session, phrase);
+                bool uncertain = pendingUncertain;
+                pendingSpeech = ""; pendingUncertain = false;
+                if (uncertain) ClarifySpeech(session, phrase); else ConversationSpeech(session, phrase);
             };
             conversationTimer.Start();
+        }
+
+        async void ClarifySpeech(CancellationTokenSource session, string heard)
+        {
+            if (conversation != session || conversationBusy) return;
+            conversationBusy = true;
+            conversationSpeaking = true;
+            var turn = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+            conversationTurn = turn;
+            try
+            {
+                string message = String.IsNullOrWhiteSpace(heard) ?
+                    "Тома, я плохо расслышал. Повтори, пожалуйста." :
+                    "Тома, я расслышал только часть фразы. Повтори просьбу целиком, пожалуйста.";
+                GoshaDiagnostics.Write("speech_clarification", new { heard = heard, reason = "low_confidence" });
+                status.Text = message;
+                await SpeakAsync(message, turn.Token);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { GoshaDiagnostics.Write("clarification_error", new { type = ex.GetType().Name }); }
+            finally
+            {
+                if (conversationTurn == turn) conversationTurn = null;
+                turn.Dispose();
+                if (conversation == session)
+                {
+                    conversationSpeaking = false; conversationBusy = false;
+                    lastSpeech = DateTime.UtcNow; status.Text = "Я слушаю...";
+                }
+            }
         }
 
         void QueueConversationSpeech(CancellationTokenSource session, string words)
@@ -267,7 +307,7 @@ namespace BigButton
             conversation = null;
             conversationBusy = false;
             conversationSpeaking = false;
-            pendingSpeech = "";
+            pendingSpeech = ""; pendingUncertain = false;
             if (conversationTimer != null) { conversationTimer.Stop(); conversationTimer = null; }
             if (conversationTurn != null) conversationTurn.Cancel();
             conversationHistory.Clear();
