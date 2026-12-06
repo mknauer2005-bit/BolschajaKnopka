@@ -231,7 +231,7 @@ namespace BigButton
                 if (!StartConfiguredConnection() || !await WaitForConfiguredTunnel())
                 {
                     StopMcp();
-                    status.Text = "Не удалось подключить туннель. Проверьте настройки владельца.";
+                    status.Text = "Туннель: " + tunnelFailure;
                     return false;
                 }
                 status.Text = "Управление подключено. Голосовой режим пока не готов.";
