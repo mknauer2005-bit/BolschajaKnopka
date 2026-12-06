@@ -18,7 +18,7 @@ namespace BigButton
     {
         static readonly string GeminiPath = Path.Combine(TechnicalLog.Folder, "gemini-key.dpapi");
         static readonly HttpClient GeminiHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(45) };
-        const string GeminiModel = "gemini-2.5-flash-lite";
+        const string GeminiModel = "gemini-3.5-flash-lite";
         bool GeminiConfigured { get { return File.Exists(GeminiPath); } }
 
         void ConfigureGemini()
@@ -99,6 +99,7 @@ namespace BigButton
                         int code = (int)response.StatusCode;
                         if (code == 429) throw new PlanException("Лимит Gemini исчерпан. Попробуйте позже.");
                         if (code == 401 || code == 403) throw new PlanException("Gemini отклонил ключ или доступ.");
+                        if (code == 404) throw new PlanException("Gemini: модель " + GeminiModel + " недоступна для этого ключа. HTTP 404.");
                         if (!response.IsSuccessStatusCode) throw new PlanException("Gemini отклонил запрос. HTTP " + code);
                         var data = serializer.Deserialize<Dictionary<string, object>>(await response.Content.ReadAsStringAsync());
                         object candidates;
