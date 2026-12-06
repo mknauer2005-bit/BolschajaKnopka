@@ -17,6 +17,104 @@ namespace BigButton
         bool connecting;
         Window hint;
 
+        CancellationTokenSource conversation;
+        bool conversationBusy;
+        readonly List<Dictionary<string, object>> conversationHistory = new List<Dictionary<string, object>>();
+
+        async Task BeginConversation()
+        {
+            if (conversation != null) return;
+            if (!plan.Connected)
+            {
+                status.Text = "Подключите существующий аккаунт в настройках владельца.";
+                await SpeakAsync(status.Text, CancellationToken.None);
+                return;
+            }
+            if (!portable.Available && !fallbackSpeech.HasVoice)
+            {
+                status.Text = "Локальные голосовые компоненты недоступны.";
+                return;
+            }
+            conversationHistory.Clear();
+            var session = new CancellationTokenSource();
+            conversation = session;
+            conversationBusy = false;
+            try
+            {
+                status.Text = "Здравствуйте! Я слушаю.";
+                await SpeakAsync(status.Text, session.Token);
+                await ListenConversation(session);
+            }
+            catch (OperationCanceledException) { }
+            catch { EndConversation(); status.Text = "Не удалось запустить микрофон."; }
+        }
+
+        async Task ListenConversation(CancellationTokenSource session)
+        {
+            if (conversation != session) return;
+            conversationBusy = false;
+            status.Text = "Я слушаю...";
+            Action<string, float> recognized = (words, confidence) => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (conversation == session && !conversationBusy && confidence >= .60f) ConversationSpeech(session, words);
+            }));
+            Action failed = () => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (conversation == session && !conversationBusy) { EndConversation(); status.Text = "Микрофон недоступен."; }
+            }));
+            if (portable.Available) await portable.StartAsync(recognized, failed);
+            else if (!fallbackSpeech.Start(recognized, failed)) { EndConversation(); status.Text = "Микрофон недоступен."; }
+        }
+
+        async void ConversationSpeech(CancellationTokenSource session, string words)
+        {
+            string phrase = (words ?? "").Trim().TrimEnd('.', '!', '?').Trim();
+            if (phrase.Length < 2 || conversation != session || conversationBusy) return;
+            if (String.Equals(phrase, "стоп", StringComparison.OrdinalIgnoreCase) || String.Equals(phrase, "остановись", StringComparison.OrdinalIgnoreCase))
+            { EndConversation(); StopMcp(); status.Text = "Разговор остановлен."; return; }
+            conversationBusy = true;
+            var token = session.Token;
+            try
+            {
+                await portable.StopAsync();
+                fallbackSpeech.Stop();
+                status.Text = "Вы: " + phrase + "\nДумаю...";
+                var request = new List<Dictionary<string, object>>(conversationHistory);
+                request.Add(new Dictionary<string, object> { {"role", "user"}, {"content", phrase} });
+                string answer;
+                try { answer = await plan.ConverseAsync(request, token); }
+                catch (PlanException ex)
+                {
+                    if (conversation != session) return;
+                    status.Text = ex.Message;
+                    await SpeakAsync(ex.Message, token);
+                    EndConversation();
+                    return;
+                }
+                if (conversation != session) return;
+                conversationHistory.Add(request[request.Count - 1]);
+                conversationHistory.Add(new Dictionary<string, object> { {"role", "assistant"}, {"content", answer} });
+                while (conversationHistory.Count > 20) conversationHistory.RemoveRange(0, 2);
+                status.Text = answer;
+                await SpeakAsync(answer, token);
+                await ListenConversation(session);
+            }
+            catch (OperationCanceledException) { }
+            catch
+            {
+                if (conversation == session) { EndConversation(); status.Text = "Не удалось продолжить разговор."; }
+            }
+        }
+
+        void EndConversation()
+        {
+            var session = conversation;
+            conversation = null;
+            conversationBusy = false;
+            conversationHistory.Clear();
+            if (session != null) { session.Cancel(); session.Dispose(); StopInput(); }
+        }
+
         bool IsTaskActive { get { return taskSession != null; } }
 
         async void TaskButtonPressed()
@@ -191,7 +289,7 @@ namespace BigButton
         async void ConnectTaskAccount()
         {
             if (connecting || IsTaskActive) return;
-            if (MessageBox.Show(this, "Подключение используется для отдельных управляющих задач. Они расходуют общий лимит Work и Codex. Подключить аккаунт?",
+            if (MessageBox.Show(this, "Голосовой тест и отдельные управляющие задачи расходуют общий лимит Work и Codex. Подключить аккаунт?",
                 "Подписка для задач", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             connecting = true;
             try
