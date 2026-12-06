@@ -60,9 +60,9 @@ namespace BigButton
         async Task BeginConversation()
         {
             if (conversation != null) return;
-            if (!plan.Connected)
+            if (!GeminiConfigured && !plan.Connected)
             {
-                status.Text = "Подключите существующий аккаунт в настройках владельца.";
+                status.Text = "Подключите Gemini или ChatGPT в настройках владельца.";
                 await SpeakAsync(status.Text, CancellationToken.None);
                 return;
             }
@@ -120,7 +120,7 @@ namespace BigButton
                 request.Add(new Dictionary<string, object> { {"role", "user"}, {"content", phrase} });
                 string answer = null;
                 string failure = null;
-                try { answer = await plan.ConverseAsync(request, token); }
+                try { answer = GeminiConfigured ? await GeminiConverseAsync(request, token) : await plan.ConverseAsync(request, token); }
                 catch (PlanException ex) { failure = ex.Message; }
                 if (failure != null)
                 {
