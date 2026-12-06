@@ -6,7 +6,7 @@ try {
     $speech = Get-ChildItem (Join-Path $env:windir 'Microsoft.NET\assembly\GAC_MSIL\System.Speech') -Recurse -Filter System.Speech.dll | Select-Object -First 1
     if (!$speech) { throw 'System.Speech is required.' }
     New-Item -ItemType Directory -Force release | Out-Null
-    $refs = @('WindowsBase','PresentationCore','PresentationFramework','UIAutomationTypes','UIAutomationClient') | ForEach-Object { "/reference:$framework\WPF\$_.dll" }
+    $refs = @('WindowsBase','PresentationCore','PresentationFramework','UIAutomationTypes','UIAutomationClient','WindowsFormsIntegration') | ForEach-Object { "/reference:$framework\WPF\$_.dll" }
     # Download the Russian male Piper voice once; keep the existing speech assets untouched.
     $voiceDir = Join-Path $PSScriptRoot 'release\speech'
     New-Item -ItemType Directory -Force $voiceDir | Out-Null

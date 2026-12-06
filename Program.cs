@@ -69,6 +69,8 @@ namespace BigButton
                         TechnicalLog.Write("dispatcher_failure");
                         app.Shutdown(1);
                     };
+                    System.Windows.Forms.Integration.WindowsFormsHost.EnableWindowsFormsInterop();
+                    app.Exit += (sender, e) => GeminiVision.CloseCamera(CancellationToken.None);
                     var window = new MainWindow();
                     if (mode == "--smoke-test") window.ContentRendered += (s, e) => window.RunSmokeTest();
                     if (mode == "--chat-launch-test") window.ContentRendered += async (s, e) =>

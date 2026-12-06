@@ -61,3 +61,7 @@ ChatGPT понимает запрос пользователя и вызывае
 The prototype has demonstrated volume control and window enumeration from a standard ChatGPT text conversation using a secured MCP tunnel. One-click voice startup, Live tool calls, end-to-end visual guidance and installation are still under development.
 
 No production release or complete installation instructions are available yet. Feedback is welcome. Licensing terms are pending.
+
+## Веб-камера Гоши
+
+[Диагностика, голосовые команды и проверка камеры](CAMERA.md).

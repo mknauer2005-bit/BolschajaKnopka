@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Diagnostics;
 using System.Drawing;
@@ -277,55 +277,69 @@ namespace BigButton
 
         static string SafeProcessName(uint pid) { using (var app = Process.GetProcessById((int)pid)) return app.ProcessName; }
 
-        static bool CameraProcess(IntPtr hwnd)
+        static CameraPreview camera;
+
+        static bool IsPreview(IntPtr hwnd)
         {
-            uint pid;
-            if (hwnd == IntPtr.Zero || GetWindowThreadProcessId(hwnd, out pid) == 0) return false;
-            try
-            {
-                using (var app = Process.GetProcessById((int)pid))
-                    return String.Equals(app.ProcessName, "WindowsCamera", StringComparison.OrdinalIgnoreCase);
-            }
-            catch { return false; }
+            return hwnd != IntPtr.Zero && camera != null && camera.IsHandleCreated && camera.Handle == hwnd;
         }
 
-        internal static bool IsCameraWindow()
-        {
-            IntPtr hwnd = GetForegroundWindow();
-            if (CameraProcess(hwnd)) return true;
-            if (hwnd == IntPtr.Zero) return false;
-            bool found = false;
-            EnumChildWindows(hwnd, (child, state) =>
-            {
-                if (CameraProcess(child)) { found = true; return false; }
-                return true;
-            }, IntPtr.Zero);
-            return found;
-        }
+        internal static bool IsCameraWindow() { return IsPreview(GetForegroundWindow()); }
 
-        [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint message, UIntPtr wparam, IntPtr lparam);
+        internal static bool FocusCamera()
+        {
+            if (camera == null) return false;
+            if (camera.WindowState == System.Windows.Forms.FormWindowState.Minimized)
+                camera.WindowState = System.Windows.Forms.FormWindowState.Normal;
+            camera.Activate();
+            return IsCameraWindow();
+        }
 
         internal static ToolResult CloseCamera(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            IntPtr hwnd = GetForegroundWindow();
-            if (!IsCameraWindow() || GetForegroundWindow() != hwnd)
-                return new ToolResult(false, new { reason = "Камера сейчас не является активным окном." });
-            bool sent = PostMessage(hwnd, 0x0010, UIntPtr.Zero, IntPtr.Zero);
-            return new ToolResult(sent, new { requested = sent, verified = false });
+            if (camera != null) camera.Close();
+            return new ToolResult(camera == null, new { closed = camera == null });
         }
 
         internal static ToolResult OpenCamera(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             if (!Enabled) return new ToolResult(false, new { reason = "В настройках владельца выключена передача изображений Gemini." });
+            if (camera != null)
+                return FocusCamera() ? CameraOpened() : CameraFocusFailed();
+
+            var preview = new CameraPreview();
             try
             {
-                Process.Start(new ProcessStartInfo("microsoft.windows.camera:") { UseShellExecute = true });
-                return new ToolResult(true, new { requested = true, verified = false,
-                    hint = "Открыто приложение Камера Windows. Попросите Тому показать листок и сказать, когда он готов. Не делайте снимок до её следующей просьбы." });
+                preview.FormClosed += (sender, args) => { if (camera == preview) camera = null; };
+                preview.Show();
+                preview.Update();
+                preview.Start(token);
+                camera = preview;
+                if (FocusCamera()) return CameraOpened();
+                preview.Close();
+                return CameraFocusFailed();
             }
-            catch { return new ToolResult(false, new { reason = "Windows не смогла открыть приложение Камера. Возможно, оно не установлено." }); }
+            catch (OperationCanceledException) { preview.Dispose(); throw; }
+            catch (InvalidOperationException ex)
+            {
+                preview.Dispose();
+                return new ToolResult(false, new { reason = ex.Message });
+            }
+            catch (Exception ex)
+            {
+                preview.Dispose();
+                return new ToolResult(false, new { reason = "Не удалось запустить просмотр камеры. Проверьте разрешение Windows и занятость камеры.",
+                    error = ex.HResult.ToString("X8") });
+            }
+        }
+
+        static ToolResult CameraOpened() { return new ToolResult(true, new { opened = true, verified = true }); }
+
+        static ToolResult CameraFocusFailed()
+        {
+            return new ToolResult(false, new { reason = "Окно камеры не удалось вывести на передний план." });
         }
 
         internal static Frame Capture(CancellationToken token, IntPtr allowedOwnWindow)
@@ -334,7 +348,7 @@ namespace BigButton
             if (!Enabled) throw new InvalidOperationException("Владелец ещё не разрешил передачу изображения окна в Google.");
             IntPtr hwnd = GetForegroundWindow();
             uint pid;
-            if (hwnd == IntPtr.Zero || IsIconic(hwnd) || GetWindowThreadProcessId(hwnd, out pid) == 0 || (pid == (uint)Process.GetCurrentProcess().Id && hwnd != allowedOwnWindow))
+            if (hwnd == IntPtr.Zero || IsIconic(hwnd) || GetWindowThreadProcessId(hwnd, out pid) == 0 || (pid == (uint)Process.GetCurrentProcess().Id && hwnd != allowedOwnWindow && !IsPreview(hwnd)))
                 throw new InvalidOperationException("Активное окно недоступно для снимка. Откройте обычное окно; настройки помощника не передаются.");
             using (var app = Process.GetProcessById((int)pid))
             {
