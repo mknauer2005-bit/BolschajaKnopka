@@ -7,6 +7,23 @@ try {
     if (!$speech) { throw 'System.Speech is required.' }
     New-Item -ItemType Directory -Force release | Out-Null
     $refs = @('WindowsBase','PresentationCore','PresentationFramework','UIAutomationTypes','UIAutomationClient') | ForEach-Object { "/reference:$framework\WPF\$_.dll" }
+    # Download the Russian male Piper voice once; keep the existing speech assets untouched.
+    $voiceDir = Join-Path $PSScriptRoot 'release\speech'
+    New-Item -ItemType Directory -Force $voiceDir | Out-Null
+    $voiceBase = 'https://huggingface.co/rhasspy/piper-voices/resolve/664c651454f055ed34bd83f09e024ffbc0da09ac/ru/ru_RU/dmitri/medium/'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    foreach ($name in @('ru_RU-dmitri-medium.onnx','ru_RU-dmitri-medium.onnx.json')) {
+        $dest = Join-Path $voiceDir $name
+        if (!(Test-Path -LiteralPath $dest)) {
+            Write-Host "Downloading Gosha voice: $name"
+            $temp = $dest + '.download'
+            try {
+                Invoke-WebRequest -UseBasicParsing -Uri ($voiceBase + $name) -OutFile $temp
+                if ((Get-Item -LiteralPath $temp).Length -lt 100) { throw 'Voice download incomplete.' }
+                Move-Item -LiteralPath $temp -Destination $dest -Force
+            } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force } }
+        }
+    }
     # Commands.cs is retained as a stage-2 reference and is not part of this application.
     $sources = Get-ChildItem -File -Filter '*.cs' | Where-Object { $_.Name -notin @('Commands.cs','EmbeddedChat.cs') } | Select-Object -ExpandProperty FullName
     & "$framework\csc.exe" /nologo /utf8output /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:release/$OutputName" @refs "/reference:$($speech.FullName)" /reference:System.Xaml.dll /reference:System.Web.dll /reference:System.Web.Extensions.dll /reference:System.Net.Http.dll /reference:System.Security.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll @sources
