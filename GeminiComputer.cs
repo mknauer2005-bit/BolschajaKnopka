@@ -46,7 +46,7 @@ namespace BigButton
             if (!GeminiDesktopNames.Contains(name)) return new ToolResult(false, new { reason = "Инструмент недоступен." });
             if (name == "windows_read_volume" || name == "windows_windows" || name == "windows_apps")
             {
-                if (geminiDesktop == null) geminiDesktop = new WindowsTools(ConfirmGeminiDesktop, ShowHint);
+                if (geminiDesktop == null) geminiDesktop = new WindowsTools(ConfirmGeminiDesktop, ShowHint, true);
                 return geminiDesktop.Execute(name, args, token);
             }
             if (!geminiTaskApproved)
@@ -57,7 +57,7 @@ namespace BigButton
                 token.ThrowIfCancellationRequested();
                 if (!geminiTaskApproved) return new ToolResult(false, new { reason = "Пользователь не разрешил задачу." });
             }
-            if (geminiDesktop == null) geminiDesktop = new WindowsTools(ConfirmGeminiDesktop, ShowHint);
+            if (geminiDesktop == null) geminiDesktop = new WindowsTools(ConfirmGeminiDesktop, ShowHint, true);
             geminiCurrentTool = name;
             try { return geminiDesktop.Execute(name, args, token); }
             finally { geminiCurrentTool = null; }
