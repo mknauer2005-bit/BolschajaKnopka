@@ -40,6 +40,7 @@ namespace BigButton
                     return (object)new { name = s["name"], description = s["description"], parametersJsonSchema = schema };
                 }).Concat(new object[] {
                     new { name = "camera_open", description = "Open the visible Windows Camera app only when Toma explicitly asks to use the camera or show a physical object. After opening, wait for her next spoken request before looking at the preview. Never start recording.", parametersJsonSchema = new { type = "object", properties = new Dictionary<string, object>() } },
+                    new { name = "camera_close", description = "Close the visible Windows Camera app when Toma asks to finish using the camera. Does not close other windows.", parametersJsonSchema = new { type = "object", properties = new Dictionary<string, object>() } },
                     new { name = "desktop_look", description = "Capture the actual foreground window image for the current task. Returns a frame ID and image. Look again before every visual action.", parametersJsonSchema = new { type = "object", properties = new Dictionary<string, object>() } },
                     VisualSpec("desktop_point", "Show an arrow at any visible text, word, paragraph, image or control on the last screenshot. No accessibility control ID is needed. Coordinates are normalized to 0..1000 from top-left to bottom-right of the screenshot, not the entire desktop. Use for teaching; never click when asked to show."),
                     VisualSpec("desktop_click", "Request a real left mouse click at a safe navigation button on the latest screenshot, normalized 0..1000. Unknown or unsafe controls are refused; offer a visual hint. Capture a fresh screenshot and verify after clicking."),
@@ -68,12 +69,12 @@ namespace BigButton
             token.ThrowIfCancellationRequested();
             if (conversation == null || !conversationBusy)
                 return new ToolResult(false, new { reason = "Голосовая задача не активна." });
-            if (name == "camera_open")
+            if (name == "camera_open" || name == "camera_close")
             {
                 if (args.Count != 0) return new ToolResult(false, new { reason = "Камера не принимает параметров." });
                 geminiFrame = null;
                 CloseHint();
-                return GeminiVision.OpenCamera(token);
+                return name == "camera_open" ? GeminiVision.OpenCamera(token) : GeminiVision.CloseCamera(token);
             }
             if (name == "desktop_key" || name == "desktop_type")
             {
