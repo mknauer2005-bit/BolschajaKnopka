@@ -15,6 +15,7 @@ namespace BigButton
     sealed partial class MainWindow
     {
         Process ownedTunnel;
+        string tunnelFailure = "Причина не определена";
         static readonly string TunnelSettingsPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "BigButtonDemo", "tunnel-settings.dpapi");
@@ -105,10 +106,10 @@ namespace BigButton
 
         bool StartOwnedTunnel(TunnelSettings settings, string token)
         {
-            if (ownedTunnel != null) return false;
+            if (ownedTunnel != null) { tunnelFailure = "Клиент уже запущен"; return false; }
             var start = new ProcessStartInfo(settings.Client) {
                 UseShellExecute = false, CreateNoWindow = true,
-                WorkingDirectory = Path.GetDirectoryName(settings.Client),
+                WorkingDirectory = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(settings.Client))),
                 Arguments = "run --control-plane.tunnel-id " + settings.Id +
                     " --control-plane.api-key env:BIGBUTTON_TUNNEL_KEY --mcp-server-url http://127.0.0.1:8974/mcp" +
                     " --mcp.oauth-discovery disabled --mcp.extra-headers \"Authorization: env:BIGBUTTON_MCP_HEADER\"" +
@@ -120,20 +121,22 @@ namespace BigButton
             try
             {
                 if (System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
-                    .Any(endpoint => endpoint.Port == 8976)) return false;
+                    .Any(endpoint => endpoint.Port == 8976)) { tunnelFailure = "Порт 8976 занят"; return false; }
                 ownedTunnel = Process.Start(start);
-                if (ownedTunnel == null) return false;
+                if (ownedTunnel == null) { tunnelFailure = "Не создан процесс клиента"; return false; }
                 var process = ownedTunnel;
                 process.EnableRaisingEvents = true;
                 process.Exited += (s,e) => Dispatcher.BeginInvoke(new Action(() => {
                     if (ownedTunnel != process) return;
+                    tunnelFailure = "Клиент завершился, код " + process.ExitCode;
+                    TechnicalLog.Write("tunnel_exit_" + process.ExitCode);
                     StopMcp();
-                    status.Text = "Защищённое подключение остановилось. Проверьте настройки владельца.";
+                    status.Text = tunnelFailure;
                 }));
-                if (process.HasExited) { StopOwnedTunnel(); return false; }
+                if (process.HasExited) { tunnelFailure = "Клиент завершился, код " + process.ExitCode; StopOwnedTunnel(); return false; }
                 return true;
             }
-            catch { StopOwnedTunnel(); return false; }
+            catch (Exception ex) { tunnelFailure = "Ошибка запуска: " + ex.GetType().Name; StopOwnedTunnel(); return false; }
             finally {
                 start.EnvironmentVariables.Remove("BIGBUTTON_TUNNEL_KEY");
                 start.EnvironmentVariables.Remove("BIGBUTTON_MCP_HEADER");
@@ -157,7 +160,8 @@ namespace BigButton
             using (var http = new System.Net.Http.HttpClient(new System.Net.Http.HttpClientHandler { UseProxy = false }))
             {
                 http.Timeout = TimeSpan.FromSeconds(2);
-                for (int attempt = 0; attempt < 20; attempt++)
+                tunnelFailure = "Клиент не подтвердил готовность";
+                for (int attempt = 0; attempt < 60; attempt++)
                 {
                     if (ownedTunnel != expected || mcp == null) return false;
                     try
@@ -190,12 +194,12 @@ namespace BigButton
                 var settings = LoadTunnelSettings();
                 StopMcp();
                 string token = McpServer.GenerateToken();
-                if (!StartMcpCore(token)) return false;
+                if (!StartMcpCore(token)) { tunnelFailure = "Локальный MCP не запустился (порт 8974)"; return false; }
                 if (!StartOwnedTunnel(settings, token)) { StopMcp(); return false; }
                 TechnicalLog.Write("tunnel_started_owned");
                 return true;
             }
-            catch { StopMcp(); return false; }
+            catch (Exception ex) { tunnelFailure = "Ошибка настроек: " + ex.GetType().Name; StopMcp(); return false; }
         }
     }
 }
