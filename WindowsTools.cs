@@ -26,6 +26,9 @@ namespace BigButton
         static readonly string[] AllowedProtocols = { Uri.UriSchemeHttps };
         readonly Func<string, bool> confirm;
         readonly Action<DesktopGuide.Target> show;
+        readonly bool routineNavigation;
+        static readonly Regex RoutineButton = new Regex(@"^(back|forward|reload|refresh|search|new tab|назад|впер[её]д|обновить|поиск|найти|новая вкладка)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        static readonly Regex RoutineSearch = new Regex(@"^(search|search box|search query|поиск|строка поиска|поисковый запрос)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         readonly Dictionary<string, WindowRef> windows = new Dictionary<string, WindowRef>();
         readonly Dictionary<string, ElementRef> elements = new Dictionary<string, ElementRef>();
         readonly Dictionary<string, string> applications = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -47,10 +50,11 @@ namespace BigButton
             public ControlType Role;
         }
 
-        internal WindowsTools(Func<string, bool> confirm, Action<DesktopGuide.Target> show)
+        internal WindowsTools(Func<string, bool> confirm, Action<DesktopGuide.Target> show, bool routineNavigation = false)
         {
             this.confirm = confirm;
             this.show = show;
+            this.routineNavigation = routineNavigation;
         }
 
         delegate bool WindowVisitor(IntPtr handle, IntPtr state);
@@ -244,7 +248,9 @@ namespace BigButton
                 return Bad("Поле или текст не подходят для безопасного ввода.");
             if (!write && item.Role != ControlType.Button && item.Role != ControlType.Hyperlink && item.Role != ControlType.MenuItem)
                 return Bad("Элемент нельзя безопасно нажать.");
-            if (!Confirm(write ? "Ввести предложенный текст в этом окне?" : "Нажать «" + item.Name + "»?", token)) return Bad("Действие отменено пользователем.");
+            bool routine = routineNavigation && (write ? RoutineSearch.IsMatch(item.Name) : item.Role == ControlType.Button && RoutineButton.IsMatch(item.Name));
+            if (!routine && !Confirm(write ? "Ввести предложенный текст в этом окне?" : "Нажать «" + item.Name + "»?", token)) return Bad("Действие отменено пользователем.");
+            token.ThrowIfCancellationRequested();
             if (GetForegroundWindow() != item.Window.Handle) SetForegroundWindow(item.Window.Handle);
             if (!Current(item)) return Bad("Элемент изменился после подтверждения.");
             object pattern;
