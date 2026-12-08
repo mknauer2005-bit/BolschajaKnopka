@@ -1,4 +1,4 @@
-﻿using System.Text.RegularExpressions;
+using System.Text.RegularExpressions;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -18,7 +18,7 @@ namespace BigButton
     sealed partial class MainWindow
     {
         static readonly string GeminiPath = Path.Combine(TechnicalLog.Folder, "gemini-key.dpapi");
-        static readonly HttpClient GeminiHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) };
+        static readonly HttpClient GeminiHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(90) };
         bool cameraAwaiting;
         string lastDesktopDraft = "";
         string lastDesktopDraftStatus = "";
@@ -94,18 +94,19 @@ namespace BigButton
                     var watch = System.Diagnostics.Stopwatch.StartNew();
                     try { response = await GeminiHttp.SendAsync(request, token); }
                     catch (OperationCanceledException) { if (token.IsCancellationRequested) throw; transportFailure = "timeout"; }
+                    catch (IOException ex) { transportFailure = ex.GetType().Name + "/" + ex.HResult.ToString("X8"); }
                     catch (HttpRequestException ex) { transportFailure = ex.InnerException == null ? ex.GetType().Name : ex.InnerException.GetType().Name; }
                     if (response == null)
                     {
                         GoshaDiagnostics.Write("http_transport_error", new { attempt = attempt + 1, elapsedMs = watch.ElapsedMilliseconds, reason = transportFailure });
-                        if (attempt >= 1) throw new PlanException("Не удалось получить ответ Gemini. Возможно, связь прервалась. Уже отправленные действия не повторяю.");
+                        if (attempt >= 3) throw new PlanException("Не удалось получить ответ Gemini. Возможно, связь прервалась. Уже отправленные действия не повторяю.");
                         status.Text = "Связь прервалась. Повторяю запрос...";
                         await Task.Delay(1500, token);
                         continue;
                     }
                     int code = (int)response.StatusCode;
                     GoshaDiagnostics.Write("http_response", new { status = code, attempt = attempt + 1, elapsedMs = watch.ElapsedMilliseconds });
-                    if ((code != 503 && code != 502 && code != 504) || attempt >= 2) return response;
+                    if ((code != 503 && code != 502 && code != 504 && code != 408 && code != 429) || attempt >= 2) return response;
                     TimeSpan delay = TimeSpan.FromSeconds(attempt == 0 ? 2 : 5);
                     if (response.Headers.RetryAfter != null && response.Headers.RetryAfter.Delta.HasValue &&
                         response.Headers.RetryAfter.Delta.Value > delay)
@@ -150,7 +151,7 @@ namespace BigButton
                     "\nРезультат предыдущего ввода: " + lastDesktopDraftStatus +
                     "\nИспользуй этот текст только если Тома продолжает именно ту задачу; не сочиняй заново без просьбы.";
                 
-                GoshaDiagnostics.Write("agent_build", new { revision = "observe-after-action-15", tools = "desktop_look,desktop_point,desktop_click,desktop_move,desktop_scroll,desktop_key,desktop_type" });
+                GoshaDiagnostics.Write("agent_build", new { revision = BuildInfo.Identity, tools = "desktop_look,desktop_point,desktop_click,desktop_move,desktop_scroll,desktop_key,desktop_type" });
                 int failures = 0;
                 bool needsObservation = false;
                 var attempted = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -159,8 +160,12 @@ namespace BigButton
                 string lastReason = null;
                 using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
-                    deadline.CancelAfter(TimeSpan.FromMinutes(3));
+                    deadline.CancelAfter(TimeSpan.FromMinutes(10));
                     var ct = deadline.Token;
+                    using (ct.Register(() => GoshaDiagnostics.Write("task_cancellation", new {
+                        source = token.IsCancellationRequested ? "session_or_user" : "task_deadline",
+                        pendingObservation = needsObservation })))
+                    {
                     for (int step = 0; step < 24; step++)
                     {
                         ct.ThrowIfCancellationRequested();
@@ -341,6 +346,7 @@ namespace BigButton
                                 await Task.Delay(needsObservation ? 1100 : 350, ct);
                             }
                         }
+                    }
                     }
                     return "Тома, я достиг предела действий за одну задачу." + (String.IsNullOrEmpty(lastReason) ? "" : " Последнее препятствие: " + lastReason);
                 }

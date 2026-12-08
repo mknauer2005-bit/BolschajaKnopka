@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
@@ -105,7 +105,8 @@ namespace BigButton
 
         public MainWindow()
         {
-            Title = "Большая кнопка";
+            Title = "Большая кнопка — " + BuildInfo.Identity;
+            GoshaDiagnostics.Write("application_build", new { version = BuildInfo.Identity, executable = Process.GetCurrentProcess().MainModule.FileName });
             WindowStyle = WindowStyle.None;
             WindowState = WindowState.Maximized;
             ResizeMode = ResizeMode.NoResize;

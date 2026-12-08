@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -465,6 +465,7 @@ namespace BigButton
             string command = System.Text.RegularExpressions.Regex.Replace(phrase.ToLowerInvariant(), @"^(?:и|ну|эй)\s+(?=гоша\s)", "");
             if (command == "гоша стоп" || (!conversationSpeaking && (command == "стоп" || command == "остановись")))
             {
+                GoshaDiagnostics.Write("cancel_source", new { source = "recognized_stop", speaking = conversationSpeaking, busy = conversationBusy });
                 EndConversation(); StopMcp(); CloseHint(); status.Text = "Разговор остановлен.";
                 ResumeWakeWord();
                 return;
@@ -472,6 +473,8 @@ namespace BigButton
             if (command == "гоша подожди" || command == "гоша остановись" || (conversationSpeaking && command == "гоша"))
             {
                 pendingSpeech = "";
+                if (conversationBusy && command == "гоша") return;
+                GoshaDiagnostics.Write("cancel_source", new { source = "recognized_pause", speaking = conversationSpeaking, busy = conversationBusy });
                 if (conversationTurn != null) conversationTurn.Cancel();
                 status.Text = "Я слушаю...";
                 return;
