@@ -10,3 +10,5 @@
 !/build.ps1
 !/Start-TunnelTest.ps1
 /Commands.cs
+!/Prepare-Speech.ps1
+!/SPEECH.md

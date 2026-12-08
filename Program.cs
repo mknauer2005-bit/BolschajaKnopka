@@ -18,6 +18,7 @@ namespace BigButton
         public static int Main(string[] args)
         {
             string mode = args.Length == 1 ? args[0] : "";
+            if (args.Length == 5 && args[0] == "--asr-benchmark") return SpeechBenchmark.Run(args[1], args[2], args[3], args[4]);
             if (mode == "--self-test") return SelfTest.Run();
             if (mode == "--preflight-agent") return SelfTest.CheckAgent();
             if (mode == "--desktop-tools-test") return SelfTest.CheckDesktop();
@@ -54,7 +55,12 @@ namespace BigButton
                     }).GetAwaiter().GetResult();
                     return 0;
                 }
-                catch { return 1; }
+                catch (Exception ex)
+                {
+                    GoshaDiagnostics.Write("voice_device_test_error", new { error = ex.ToString() });
+                    Console.Error.WriteLine(ex);
+                    return 1;
+                }
             }
             using (var mutex = new Mutex(false, @"Local\BigButtonDemoWindow"))
             {
@@ -232,6 +238,7 @@ namespace BigButton
                 EndConversation();
                 StopMcp();
                 status.Text = "Подключение остановлено.";
+                ResumeWakeWord();
                 return false;
             }
             connectionOpening = true;
@@ -307,6 +314,30 @@ namespace BigButton
                 catch { result.Text = "Не получилось изменить автозапуск."; }
             };
             panel.Children.Add(startup);
+            var engine = new ComboBox { Margin = new Thickness(0, 0, 0, 6), SelectedIndex = 0 };
+            engine.Items.Add("Vosk");
+            engine.Items.Add("Whisper Base");
+            engine.Items.Add("Whisper Small");
+            engine.SelectedIndex = (int)WhisperSpeech.Selected;
+            engine.SelectionChanged += (s, e) =>
+            {
+                if (engine.SelectedIndex < 0 || engine.SelectedIndex == (int)WhisperSpeech.Selected) return;
+                var choice = (SpeechEngine)engine.SelectedIndex;
+                try
+                {
+                    if (choice != SpeechEngine.Vosk && !WhisperSpeech.Available(choice))
+                        throw new FileNotFoundException();
+                    WhisperSpeech.Save(choice);
+                    result.Text = "Распознавание изменится при следующем разговоре.";
+                }
+                catch
+                {
+                    engine.SelectedIndex = (int)WhisperSpeech.Selected;
+                    result.Text = "Модель недоступна. Подготовьте её через меню сборки.";
+                }
+            };
+            panel.Children.Add(new TextBlock { Text = "Распознавание разговорной речи" });
+            panel.Children.Add(engine);
             var vision = new CheckBox { Content = "Зрение Gemini: передавать снимок активного окна в Google", IsChecked = GeminiVision.Enabled, Margin = new Thickness(0, 4, 0, 4) };
             vision.Click += (s,e) =>
             {

@@ -27,7 +27,7 @@ namespace BigButton
         public bool HasVoice { get { return File.Exists(PiperPath) && File.Exists(VoicePath) && File.Exists(VoicePath + ".json"); } }
         static string VoicePath { get { return Path.Combine(Root, "ru_RU-dmitri-medium.onnx"); } }
 
-        public Task StartAsync(Action<string, float> result, Action failure, Action activity = null)
+        public Task StartAsync(Action<string, float> result, Action failure, Action activity = null, Action<IntPtr, int> audio = null, Action<string, float, int, long> detailed = null, string grammar = null)
         {
             Stop();
             var cancellation = new CancellationTokenSource();
@@ -47,10 +47,11 @@ namespace BigButton
                     cancellation.Token.ThrowIfCancellationRequested();
                     using (var microphone = new Microphone())
                     {
-                    IntPtr recognizer = Vosk.NewRecognizer(model, SampleRate);
+                    IntPtr recognizer = CreateRecognizer(grammar);
                     if (recognizer == IntPtr.Zero) throw new InvalidOperationException();
                     Vosk.SetWords(recognizer, 1);
                     int epoch = Volatile.Read(ref recognitionEpoch);
+                    long ticks = 0;
                     try
                     {
                         {
@@ -59,19 +60,28 @@ namespace BigButton
                             {
                                 microphone.Pump((data, length) =>
                                 {
+                                    if (audio != null) audio(data, length);
                                     int nextEpoch = Volatile.Read(ref recognitionEpoch);
                                     if (nextEpoch != epoch)
                                     {
                                         Vosk.FreeRecognizer(recognizer);
                                         recognizer = IntPtr.Zero;
-                                        recognizer = Vosk.NewRecognizer(model, SampleRate);
+                                        recognizer = CreateRecognizer(grammar);
                                         if (recognizer == IntPtr.Zero) throw new InvalidOperationException();
                                         Vosk.SetWords(recognizer, 1);
                                         epoch = nextEpoch;
+                                        ticks = 0;
                                         return;
                                     }
-                                    if (Vosk.AcceptWaveform(recognizer, data, length) != 0)
-                                        ReadResult(Vosk.Result(recognizer), result);
+                                    long start = Stopwatch.GetTimestamp();
+                                    bool complete = Vosk.AcceptWaveform(recognizer, data, length) != 0;
+                                    ticks += Stopwatch.GetTimestamp() - start;
+                                    if (complete)
+                                    {
+                                        long processingMs = ticks * 1000 / Stopwatch.Frequency;
+                                        ticks = 0;
+                                        ReadResult(Vosk.Result(recognizer), result, detailed, processingMs);
+                                    }
                                     else if (activity != null && HasPartial(Vosk.PartialResult(recognizer))) activity();
                                 });
                                 if (cancellation.Token.WaitHandle.WaitOne(15)) break;
@@ -83,6 +93,8 @@ namespace BigButton
                 }
                 catch (Exception ex)
                 {
+                    GoshaDiagnostics.Write("recognition_error", new { model = WhisperSpeech.ModelName(SpeechEngine.Vosk), durationMs = 0, text = "",
+                        processingMs = 0, reason = "capture_error", error = ex.Message });
                     if (!ready.TrySetException(ex) && !cancellation.IsCancellationRequested) failure();
                 }
             });
@@ -153,61 +165,74 @@ namespace BigButton
             }
         }
 
-        internal static string RecognizeFile(string path)
+        IntPtr CreateRecognizer(string grammar)
         {
+            return grammar == null ? Vosk.NewRecognizer(model, SampleRate) :
+                Vosk.NewGrammarRecognizer(model, SampleRate, Utf8(grammar));
+        }
+
+        void LoadModel()
+        {
+            if (model != IntPtr.Zero) return;
             Vosk.Initialize(Path.Combine(Root, "libvosk.dll"));
             Vosk.SetLogLevel(-1);
-            IntPtr loaded = Vosk.NewModel(Utf8(ModelPath));
-            if (loaded == IntPtr.Zero) throw new InvalidOperationException();
+            model = Vosk.NewModel(Utf8(ModelPath));
+            if (model == IntPtr.Zero) throw new InvalidOperationException();
+        }
+
+        internal static string RecognizeFile(string path)
+        {
+            using (var speech = new PortableSpeech()) return speech.RecognizeWave(path);
+        }
+
+        internal string RecognizeWave(string path)
+        {
+            LoadModel();
+            IntPtr recognizer = Vosk.NewRecognizer(model, SampleRate);
+            if (recognizer == IntPtr.Zero) throw new InvalidOperationException();
             try
             {
-                IntPtr recognizer = Vosk.NewRecognizer(loaded, SampleRate);
-                if (recognizer == IntPtr.Zero) throw new InvalidOperationException();
-                try
+                var words = new List<string>();
+                Action<string, float> add = (text, confidence) => words.Add(text);
+                using (var input = new BinaryReader(File.OpenRead(path)))
                 {
-                    var words = new List<string>();
-                    Action<string, float> add = (text, confidence) => words.Add(text);
-                    using (var input = new BinaryReader(File.OpenRead(path)))
+                    if (Encoding.ASCII.GetString(input.ReadBytes(4)) != "RIFF") throw new InvalidDataException();
+                    input.ReadInt32();
+                    if (Encoding.ASCII.GetString(input.ReadBytes(4)) != "WAVE") throw new InvalidDataException();
+                    bool formatOk = false;
+                    while (input.BaseStream.Position + 8 <= input.BaseStream.Length)
                     {
-                        if (Encoding.ASCII.GetString(input.ReadBytes(4)) != "RIFF") throw new InvalidDataException();
-                        input.ReadInt32();
-                        if (Encoding.ASCII.GetString(input.ReadBytes(4)) != "WAVE") throw new InvalidDataException();
-                        bool formatOk = false;
-                        while (input.BaseStream.Position + 8 <= input.BaseStream.Length)
+                        string chunk = Encoding.ASCII.GetString(input.ReadBytes(4));
+                        int size = input.ReadInt32();
+                        if (size < 0 || size > input.BaseStream.Length - input.BaseStream.Position) throw new InvalidDataException();
+                        long end = input.BaseStream.Position + size + (size & 1);
+                        if (chunk == "fmt " && size >= 16)
                         {
-                            string chunk = Encoding.ASCII.GetString(input.ReadBytes(4));
-                            int size = input.ReadInt32();
-                            if (size < 0 || size > input.BaseStream.Length - input.BaseStream.Position) throw new InvalidDataException();
-                            long end = input.BaseStream.Position + size + (size & 1);
-                            if (chunk == "fmt " && size >= 16)
-                            {
-                                short format = input.ReadInt16(), channels = input.ReadInt16();
-                                int rate = input.ReadInt32();
-                                input.ReadInt32(); input.ReadInt16();
-                                formatOk = format == 1 && channels == 1 && rate == SampleRate && input.ReadInt16() == 16;
-                            }
-                            if (chunk == "data")
-                            {
-                                if (!formatOk || size % 2 != 0) throw new InvalidDataException("Expected 16 kHz 16-bit mono PCM.");
-                                while (size > 0)
-                                {
-                                    byte[] samples = input.ReadBytes(Math.Min(4000, size));
-                                    size -= samples.Length;
-                                    var pin = GCHandle.Alloc(samples, GCHandleType.Pinned);
-                                    try { if (Vosk.AcceptWaveform(recognizer, pin.AddrOfPinnedObject(), samples.Length) != 0) ReadResult(Vosk.Result(recognizer), add); }
-                                    finally { pin.Free(); }
-                                }
-                                break;
-                            }
-                            input.BaseStream.Position = end;
+                            short format = input.ReadInt16(), channels = input.ReadInt16();
+                            int rate = input.ReadInt32();
+                            input.ReadInt32(); input.ReadInt16();
+                            formatOk = format == 1 && channels == 1 && rate == SampleRate && input.ReadInt16() == 16;
                         }
+                        if (chunk == "data")
+                        {
+                            if (!formatOk || size % 2 != 0) throw new InvalidDataException("Expected 16 kHz 16-bit mono PCM.");
+                            while (size > 0)
+                            {
+                                byte[] samples = input.ReadBytes(Math.Min(4000, size));
+                                size -= samples.Length;
+                                var pin = GCHandle.Alloc(samples, GCHandleType.Pinned);
+                                try { if (Vosk.AcceptWaveform(recognizer, pin.AddrOfPinnedObject(), samples.Length) != 0) ReadResult(Vosk.Result(recognizer), add); }
+                                finally { pin.Free(); }
+                            }
+                            break;
+                        }
+                        input.BaseStream.Position = end;
                     }
-                    ReadResult(Vosk.FinalResult(recognizer), add);
-                    return String.Join(" ", words);
                 }
-                finally { Vosk.FreeRecognizer(recognizer); }
+                ReadResult(Vosk.FinalResult(recognizer), add);
+                return String.Join(" ", words);
             }
-            finally { Vosk.FreeModel(loaded); }
+            finally { Vosk.FreeRecognizer(recognizer); }
         }
 
         static byte[] Utf8(string value) { return Encoding.UTF8.GetBytes(value + "\0"); }
@@ -223,7 +248,8 @@ namespace BigButton
             return parsed.TryGetValue("partial", out partial) && !String.IsNullOrWhiteSpace(partial as string);
         }
 
-        static void ReadResult(IntPtr result, Action<string, float> callback)
+        static void ReadResult(IntPtr result, Action<string, float> callback,
+            Action<string, float, int, long> detailed = null, long processingMs = 0)
         {
             if (result == IntPtr.Zero) return;
             var bytes = new List<byte>();
@@ -234,6 +260,7 @@ namespace BigButton
             if (String.IsNullOrWhiteSpace(text)) return;
             object details;
             float confidence = 0;
+            double first = 0, last = 0;
             if (parsed.TryGetValue("result", out details))
             {
                 float sum = 0;
@@ -242,14 +269,24 @@ namespace BigButton
                 {
                     var fields = (Dictionary<string, object>)item;
                     sum += Convert.ToSingle(fields["conf"], System.Globalization.CultureInfo.InvariantCulture);
+                    if (count == 0) first = Convert.ToDouble(fields["start"]);
+                    last = Convert.ToDouble(fields["end"]);
                     count++;
                 }
                 if (count > 0) confidence = sum / count;
             }
-            callback(text, confidence);
+            if (detailed != null) detailed(text, confidence, (int)Math.Round((last - first) * 1000), processingMs);
+            else callback(text, confidence);
         }
 
-        public void Dispose() { Stop(); }
+        public void Dispose()
+        {
+            Stop();
+            capture.ContinueWith(_ =>
+            {
+                if (model != IntPtr.Zero) { Vosk.FreeModel(model); model = IntPtr.Zero; }
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
 
         static class Vosk
         {
@@ -265,6 +302,7 @@ namespace BigButton
             [DllImport("libvosk.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "vosk_model_new")] public static extern IntPtr NewModel(byte[] path);
             [DllImport("libvosk.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "vosk_model_free")] public static extern void FreeModel(IntPtr model);
             [DllImport("libvosk.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "vosk_recognizer_new")] public static extern IntPtr NewRecognizer(IntPtr model, float rate);
+            [DllImport("libvosk.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "vosk_recognizer_new_grm")] public static extern IntPtr NewGrammarRecognizer(IntPtr model, float rate, byte[] grammar);
             [DllImport("libvosk.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "vosk_recognizer_set_words")] public static extern void SetWords(IntPtr recognizer, int enabled);
             [DllImport("libvosk.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "vosk_recognizer_free")] public static extern void FreeRecognizer(IntPtr recognizer);
             [DllImport("libvosk.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "vosk_recognizer_accept_waveform")] public static extern int AcceptWaveform(IntPtr recognizer, IntPtr data, int bytes);

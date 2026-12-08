@@ -35,9 +35,46 @@ namespace BigButton
                     try { tools.Execute("windows_read_volume", empty, cancelled.Token); return 24; }
                     catch (OperationCanceledException) { }
                 }
+                if (!CheckSpeechEndpoint()) return 25;
                 return 0;
             }
             catch { return 1; }
+        }
+
+        static bool CheckSpeechEndpoint()
+        {
+            const int frameBytes = 3200;
+            var silence = new byte[frameBytes];
+            var speech = new byte[frameBytes];
+            for (int i = 0; i < frameBytes; i += 4) speech[i + 1] = 4;
+            int calls = 0;
+            byte[] captured = null;
+            using (var endpoint = new SpeechEndpoint((pcm, duration) => { calls++; captured = pcm; }, (_, __) => { }))
+            {
+                IntPtr frame = System.Runtime.InteropServices.Marshal.AllocHGlobal(frameBytes);
+                try
+                {
+                    Action<byte[], int> push = (samples, count) =>
+                    {
+                        System.Runtime.InteropServices.Marshal.Copy(samples, 0, frame, frameBytes);
+                        for (int i = 0; i < count; i++) endpoint.Push(frame, frameBytes);
+                    };
+                    push(silence, 25);
+                    if (calls != 0) return false;
+                    push(speech, 5);
+                    push(silence, 12);
+                    if (calls != 0) return false;
+                    push(speech, 5);
+                    push(silence, 18);
+                    if (calls != 1 || captured.Length != (400 + 500 + 1200 + 500 + 350) * 32) return false;
+                    if (captured[400 * 32 + 1] != 4 || captured[(400 + 500 + 1200) * 32 + 1] != 4) return false;
+                    push(speech, 6);
+                    endpoint.Reset();
+                    push(silence, 25);
+                    return calls == 1;
+                }
+                finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(frame); }
+            }
         }
 
         internal static int CheckDesktop()

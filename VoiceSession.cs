@@ -24,7 +24,7 @@ namespace BigButton
 
         async Task ArmWakeWord()
         {
-            if (closing || wakeArmed || conversation != null || connectionOpening) return;
+            if (closing || wakeArmed || conversation != null || connectionOpening || IsTaskActive) return;
             if (!portable.Available) { status.Text = "Микрофон Гоши недоступен. Нажмите красную кнопку."; return; }
             int generation = ++wakeGeneration;
             wakeArmed = true;
@@ -62,7 +62,14 @@ namespace BigButton
         string pendingSpeech = "";
         DateTime lastSpeech;
         bool conversationSpeaking;
+        const string InterruptGrammar = "[\"гоша стоп\",\"гоша подожди\",\"гоша остановись\",\"стоп\",\"остановись\",\"[unk]\"]";
         bool pendingUncertain;
+        WhisperSpeech whisper;
+        SpeechEndpoint speechEndpoint;
+        SpeechEngine conversationEngine;
+        long playbackUntilTicks;
+        int playbackEpoch;
+        int whisperBusy;
         static readonly string[] GoshaGreetings = {
             "Привет, Тома! Я тебя слушаю.",
             "Здравствуй, Тома! Я на связи.",
@@ -123,6 +130,24 @@ namespace BigButton
             {
                 await portable.StopAsync();
                 if (conversation != session) return;
+                conversationEngine = WhisperSpeech.Selected;
+                if (conversationEngine != SpeechEngine.Vosk && portable.Available)
+                {
+                    var recognizer = new WhisperSpeech();
+                    whisper = recognizer;
+                    status.Text = "Готовлю распознавание...";
+                    try { await recognizer.StartAsync(conversationEngine, session.Token, true); }
+                    catch (Exception ex)
+                    {
+                        if (conversation != session) return;
+                        GoshaDiagnostics.Write("recognition_error", new { model = WhisperSpeech.ModelName(conversationEngine),
+                            durationMs = 0, text = "", processingMs = 0, reason = "startup_error", error = ex.Message });
+                        whisper = null;
+                        recognizer.Dispose();
+                        conversationEngine = SpeechEngine.Vosk;
+                    }
+                }
+                else conversationEngine = SpeechEngine.Vosk;
                 await ListenConversation(session);
                 if (conversation != session) return;
                 conversationBusy = true;
@@ -151,17 +176,22 @@ namespace BigButton
         {
             if (conversation != session) return;
             status.Text = "Я слушаю...";
-            Action<string, float> recognized = (words, confidence) => Dispatcher.BeginInvoke(new Action(() =>
+            Action<string, float, int?, long?> recognized = (words, confidence, durationMs, processingMs) => Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (conversation != session) return;
                 bool echo = IsSpeechEcho(words);
                 string recognizedCommand = EchoNormalize(words);
                 bool stopCommand = recognizedCommand == "гоша стоп" || recognizedCommand == "гоша подожди" || recognizedCommand == "гоша остановись";
+                stopCommand = stopCommand || (!conversationSpeaking &&
+                    (recognizedCommand == "стоп" || recognizedCommand == "остановись"));
+                if (whisper != null && !stopCommand) return;
+                if (whisper != null && (recognizedCommand == "стоп" || recognizedCommand == "остановись") &&
+                    (conversationSpeaking || DateTime.UtcNow <= echoUntil)) return;
                 bool accepted = confidence >= .60f && !echo && ((!conversationSpeaking && DateTime.UtcNow > echoUntil) || stopCommand);
                 bool uncertain = confidence < .60f && !echo && !conversationSpeaking &&
                     !conversationBusy && DateTime.UtcNow > echoUntil && !String.IsNullOrWhiteSpace(words);
-                GoshaDiagnostics.Write("recognition", new { text = words, confidence = confidence, speaking = conversationSpeaking, echo = echo, accepted = accepted, uncertain = uncertain });
-                if (accepted) QueueConversationSpeech(session, words);
+                GoshaDiagnostics.Write("recognition", new { model = portable.Available ? WhisperSpeech.ModelName(SpeechEngine.Vosk) : "system-speech", durationMs, processingMs, error = (string)null, text = words, confidence = confidence, speaking = conversationSpeaking, echo = echo, accepted = accepted, uncertain = uncertain, reason = accepted ? null : echo ? "playback_echo" : uncertain ? "low_confidence" : "playback_or_low_confidence" });
+                if (accepted) QueueConversationSpeech(session, stopCommand ? recognizedCommand : words);
                 else if (uncertain)
                 {
                     pendingUncertain = true;
@@ -177,13 +207,47 @@ namespace BigButton
             {
                 if (conversation == session && !conversationSpeaking && DateTime.UtcNow > echoUntil) lastSpeech = DateTime.UtcNow;
             }));
-            if (portable.Available) await portable.StartAsync(recognized, failed, activity);
-            else if (!fallbackSpeech.Start(recognized, failed)) { EndConversation(); status.Text = "Микрофон недоступен."; return; }
+            if (portable.Available)
+            {
+                Action<IntPtr, int> audio = null;
+                if (whisper != null)
+                {
+                    var recognizer = whisper;
+                    var engine = conversationEngine;
+                    int captureEpoch = Volatile.Read(ref playbackEpoch);
+                    var endpoint = new SpeechEndpoint((pcm, duration) =>
+                    {
+                        int epoch = captureEpoch;
+                        Dispatcher.BeginInvoke(new Action(() => DecodeConversation(session, recognizer, engine, pcm, duration, epoch)));
+                    }, (reason, duration) =>
+                    {
+                        LogWhisper(engine, "", duration, 0, reason, null);
+                        if (reason == "phrase_too_long")
+                            Dispatcher.BeginInvoke(new Action(() => { if (conversation == session) ClarifySpeech(session, ""); }));
+                    });
+                    speechEndpoint = endpoint;
+                    audio = (data, length) =>
+                    {
+                        int next = Volatile.Read(ref playbackEpoch);
+                        if (next != captureEpoch || DateTime.UtcNow.Ticks <= Interlocked.Read(ref playbackUntilTicks))
+                        {
+                            endpoint.Reset();
+                            captureEpoch = next;
+                            return;
+                        }
+                        endpoint.Push(data, length);
+                    };
+                }
+                await portable.StartAsync(null, failed, whisper == null ? activity : null, audio,
+                    (words, confidence, duration, elapsed) => recognized(words, confidence, duration, elapsed),
+                    whisper == null ? null : InterruptGrammar);
+            }
+            else if (!fallbackSpeech.Start((words, confidence) => recognized(words, confidence, null, null), failed)) { EndConversation(); status.Text = "Микрофон недоступен."; return; }
             if (conversation != session) return;
             conversationTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
             conversationTimer.Tick += (s,e) =>
             {
-                if (conversation != session || conversationBusy || (pendingSpeech.Length == 0 && !pendingUncertain)) return;
+                if (conversation != session || conversationBusy || whisperBusy != 0 || (pendingSpeech.Length == 0 && !pendingUncertain)) return;
                 if ((DateTime.UtcNow - lastSpeech).TotalMilliseconds < 2200) return;
                 string phrase = pendingSpeech;
                 bool uncertain = pendingUncertain;
@@ -191,6 +255,70 @@ namespace BigButton
                 if (uncertain) ClarifySpeech(session, phrase); else ConversationSpeech(session, phrase);
             };
             conversationTimer.Start();
+        }
+
+        static void LogWhisper(SpeechEngine engine, string text, int durationMs, long processingMs, string reason, string error)
+        {
+            GoshaDiagnostics.Write("recognition", new { model = WhisperSpeech.ModelName(engine), text = text,
+                durationMs = durationMs, processingMs = processingMs, reason = reason, error = error });
+        }
+
+        async void DecodeConversation(CancellationTokenSource session, WhisperSpeech recognizer, SpeechEngine engine,
+            byte[] pcm, int duration, int epoch)
+        {
+            if (conversation != session) return;
+            if (epoch != Volatile.Read(ref playbackEpoch) || conversationSpeaking || DateTime.UtcNow <= echoUntil)
+            {
+                LogWhisper(engine, "", duration, 0, "playback_guard", null);
+                return;
+            }
+            if (whisperBusy != 0)
+            {
+                LogWhisper(engine, "", duration, 0, "recognizer_busy", null);
+                pendingUncertain = true;
+                lastSpeech = DateTime.UtcNow;
+                return;
+            }
+            whisperBusy++;
+            const string decoding = "Распознаю речь...";
+            if (!conversationBusy) status.Text = decoding;
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                var result = await recognizer.RecognizeAsync(WhisperSpeech.Wave(pcm), duration, session.Token);
+                if (conversation != session) return;
+                string reason = result.Reason;
+                if (epoch != Volatile.Read(ref playbackEpoch) || IsSpeechEcho(result.Text) || conversationSpeaking)
+                    reason = "playback_guard";
+                LogWhisper(engine, result.Text, duration, result.ProcessingMs, reason, null);
+                if (reason == "low_confidence")
+                {
+                    pendingUncertain = true;
+                    lastSpeech = DateTime.UtcNow.AddMilliseconds(-2200);
+                }
+                else if (reason == null)
+                {
+                    QueueConversationSpeech(session, result.Text);
+                    lastSpeech = DateTime.UtcNow.AddMilliseconds(-2200);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (conversation == session)
+                {
+                    LogWhisper(engine, "", duration, elapsed.ElapsedMilliseconds, "recognizer_error", ex.GetType().Name);
+                    pendingUncertain = true;
+                    lastSpeech = DateTime.UtcNow.AddMilliseconds(-2200);
+                }
+            }
+            finally
+            {
+                if (conversation == session)
+                {
+                    whisperBusy--;
+                    if (!conversationBusy && status.Text == decoding) status.Text = "Я слушаю...";
+                }
+            }
         }
 
         async void ClarifySpeech(CancellationTokenSource session, string heard)
@@ -230,7 +358,9 @@ namespace BigButton
             string command = phrase.ToLowerInvariant();
             if (command == "гоша стоп" || (!conversationSpeaking && (command == "стоп" || command == "остановись")))
             {
-                EndConversation(); StopMcp(); CloseHint(); status.Text = "Разговор остановлен."; return;
+                EndConversation(); StopMcp(); CloseHint(); status.Text = "Разговор остановлен.";
+                ResumeWakeWord();
+                return;
             }
             if (command == "гоша подожди" || command == "гоша остановись" || (conversationSpeaking && command == "гоша"))
             {
@@ -304,6 +434,12 @@ namespace BigButton
             }
         }
 
+        async void CloseSpeechEndpoint(SpeechEndpoint endpoint)
+        {
+            try { await portable.StopAsync(); }
+            finally { endpoint.Dispose(); }
+        }
+
         void EndConversation()
         {
             var session = conversation;
@@ -315,6 +451,21 @@ namespace BigButton
             if (conversationTurn != null) conversationTurn.Cancel();
             conversationHistory.Clear();
             if (session != null) { GoshaDiagnostics.Write("conversation_stop", new { stopped = true }); session.Cancel(); session.Dispose(); StopInput(); }
+            if (whisper != null) { whisper.Dispose(); whisper = null; }
+            whisperBusy = 0;
+            if (speechEndpoint != null)
+            {
+                var endpoint = speechEndpoint;
+                speechEndpoint = null;
+                CloseSpeechEndpoint(endpoint);
+            }
+        }
+
+        async void ResumeWakeWord()
+        {
+            int generation = wakeGeneration;
+            await Task.Delay(1300);
+            if (generation == wakeGeneration) await ArmWakeWord();
         }
 
         bool IsTaskActive { get { return taskSession != null; } }
@@ -333,6 +484,7 @@ namespace BigButton
                 status.Text = "Владелец ещё не указал установленный Codex.";
                 return;
             }
+            DisarmWakeWord();
             var session = new CancellationTokenSource(TimeSpan.FromMinutes(3));
             taskSession = session;
             var token = session.Token;
@@ -439,6 +591,8 @@ namespace BigButton
             GoshaDiagnostics.Write("speech_output", new { text = words });
             lastSpoken = words;
             portable.ResetRecognition();
+            Interlocked.Exchange(ref playbackUntilTicks, long.MaxValue);
+            Interlocked.Increment(ref playbackEpoch);
             echoUntil = DateTime.UtcNow.AddSeconds(3);
             try
             {
@@ -450,9 +604,12 @@ namespace BigButton
             finally
             {
                 echoUntil = DateTime.UtcNow.AddMilliseconds(1000);
+                Interlocked.Exchange(ref playbackUntilTicks, echoUntil.Ticks);
+                Interlocked.Increment(ref playbackEpoch);
                 portable.ResetRecognition();
                 // Clear any decoder state accumulated during the speaker tail.
                 awaitResetRecognition();
+                GoshaDiagnostics.Write("speech_output_done", new { cancelled = token.IsCancellationRequested });
             }
         }
 

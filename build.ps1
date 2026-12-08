@@ -1,4 +1,4 @@
-﻿param([ValidatePattern('^[A-Za-z0-9][A-Za-z0-9.-]*\.exe$')][string]$OutputName = 'BigButton.exe')
+param([ValidatePattern('^[A-Za-z0-9][A-Za-z0-9.-]*\.exe$')][string]$OutputName = 'BigButton.exe', [switch]$SkipWhisper)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
@@ -24,6 +24,7 @@ try {
             } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force } }
         }
     }
+    if (!$SkipWhisper) { & (Join-Path $PSScriptRoot 'Prepare-Speech.ps1') }
     # Commands.cs is retained as a stage-2 reference and is not part of this application.
     $sources = Get-ChildItem -File -Filter '*.cs' | Where-Object { $_.Name -notin @('Commands.cs','EmbeddedChat.cs') } | Select-Object -ExpandProperty FullName
     & "$framework\csc.exe" /nologo /utf8output /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:release/$OutputName" @refs "/reference:$($speech.FullName)" /reference:System.Xaml.dll /reference:System.Web.dll /reference:System.Web.Extensions.dll /reference:System.Net.Http.dll /reference:System.Security.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll @sources

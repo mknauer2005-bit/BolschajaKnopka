@@ -65,3 +65,7 @@ No production release or complete installation instructions are available yet. F
 ## Веб-камера Гоши
 
 [Диагностика, голосовые команды и проверка камеры](CAMERA.md).
+
+## Распознавание речи
+
+[Подготовка, настройки владельца и результаты сравнения Vosk и Whisper](SPEECH.md).
