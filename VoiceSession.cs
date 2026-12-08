@@ -7,6 +7,111 @@ using System.Windows.Controls;
 
 namespace BigButton
 {
+    // Local, opt-in transcript archive. DPAPI binds each record to this Windows user.
+    static class GoshaMemory
+    {
+        static readonly string Folder = System.IO.Path.Combine(TechnicalLog.Folder, "memory");
+        static readonly string Flag = System.IO.Path.Combine(Folder, "enabled");
+        static readonly string Archive = System.IO.Path.Combine(Folder, "history.dpapi");
+        static readonly object Gate = new object();
+        static readonly System.Web.Script.Serialization.JavaScriptSerializer Json = new System.Web.Script.Serialization.JavaScriptSerializer();
+        static readonly System.Text.RegularExpressions.Regex Sensitive = new System.Text.RegularExpressions.Regex(
+            @"(?i)password|passwort|api.?key|secret|парол|секрет|ключ доступа|AIza[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{16,}|\b\d{13,19}\b");
+        public static bool Enabled { get { return System.IO.File.Exists(Flag); } }
+        public static void SetEnabled(bool value)
+        {
+            lock (Gate) {
+                if (value) { System.IO.Directory.CreateDirectory(Folder); System.IO.File.WriteAllText(Flag, "1"); }
+                else System.IO.File.Delete(Flag);
+            }
+        }
+        public static void Clear()
+        {
+            lock (Gate) System.IO.File.Delete(Archive);
+        }
+        public sealed class Entry
+        {
+            public string utc { get; set; }
+            public string user { get; set; }
+            public string assistant { get; set; }
+        }
+        public static void Save(string user, string answer)
+        {
+            if (!Enabled || String.IsNullOrWhiteSpace(user) || String.IsNullOrWhiteSpace(answer) ||
+                Sensitive.IsMatch(user) || Sensitive.IsMatch(answer)) return;
+            try {
+                lock (Gate) {
+                    if (!Enabled) return;
+                    System.IO.Directory.CreateDirectory(Folder);
+                    byte[] plain = System.Text.Encoding.UTF8.GetBytes(Json.Serialize(new Entry { utc = DateTime.UtcNow.ToString("o"), user = user, assistant = answer }));
+                    try {
+                        byte[] cipher = System.Security.Cryptography.ProtectedData.Protect(plain, null, System.Security.Cryptography.DataProtectionScope.CurrentUser);
+                        System.IO.File.AppendAllText(Archive, Convert.ToBase64String(cipher) + Environment.NewLine);
+                    } finally { Array.Clear(plain,0,plain.Length); }
+                }
+            } catch { GoshaDiagnostics.Write("memory_error", new { operation = "save" }); }
+        }
+        static List<Entry> Read()
+        {
+            var entries = new List<Entry>();
+            if (!Enabled) return entries;
+            try {
+                lock (Gate) {
+                    if (!Enabled || !System.IO.File.Exists(Archive)) return entries;
+                    foreach (string line in System.IO.File.ReadLines(Archive)) {
+                        try {
+                            byte[] plain = System.Security.Cryptography.ProtectedData.Unprotect(Convert.FromBase64String(line), null, System.Security.Cryptography.DataProtectionScope.CurrentUser);
+                            try {
+                                var entry = Json.Deserialize<Entry>(System.Text.Encoding.UTF8.GetString(plain));
+                                if (entry != null && !String.IsNullOrEmpty(entry.user) && !String.IsNullOrEmpty(entry.assistant)) entries.Add(entry);
+                            } finally { Array.Clear(plain,0,plain.Length); }
+                        } catch { /* An incomplete record must not block other records. */ }
+                    }
+                }
+            } catch { GoshaDiagnostics.Write("memory_error", new { operation = "read" }); }
+            return entries;
+        }
+        static string Limit(string text, int length) { return text.Length <= length ? text : text.Substring(0,length); }
+        public static List<Dictionary<string, object>> Recent()
+        {
+            var result = new List<Dictionary<string, object>>();
+            var entries = Read();
+            for (int i = Math.Max(0,entries.Count - 10); i < entries.Count; i++) {
+                result.Add(new Dictionary<string, object> { {"role","user"}, {"content",Limit(entries[i].user,4000)} });
+                result.Add(new Dictionary<string, object> { {"role","assistant"}, {"content",Limit(entries[i].assistant,4000)} });
+            }
+            return result;
+        }
+        static HashSet<string> Words(string value)
+        {
+            var words = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(value ?? "", @"[\p{L}\p{N}]{4,}"))
+                words.Add(m.Value);
+            return words;
+        }
+        public static string Recall(string query)
+        {
+            if (!Enabled || Sensitive.IsMatch(query ?? "")) return "";
+            var wanted = Words(query);
+            if (wanted.Count == 0) return "";
+            var entries = Read();
+            var matches = new List<KeyValuePair<int,Entry>>();
+            for (int i = 0; i < Math.Max(0,entries.Count - 10); i++) {
+                var words = Words(entries[i].user + " " + entries[i].assistant);
+                words.IntersectWith(wanted);
+                if (words.Count > 0) matches.Add(new KeyValuePair<int,Entry>(words.Count,entries[i]));
+            }
+            matches.Sort((a,b) => b.Key.CompareTo(a.Key));
+            var result = new System.Text.StringBuilder();
+            for (int i=0; i<Math.Min(5,matches.Count); i++) {
+                var e=matches[i].Value;
+                result.AppendLine(e.utc + " Пользователь: " + Limit(e.user,1500));
+                result.AppendLine("Гоша: " + Limit(e.assistant,1500));
+            }
+            return result.ToString();
+        }
+    }
+
     sealed partial class MainWindow
     {
         readonly ChatGptPlan plan = new ChatGptPlan();
@@ -118,6 +223,7 @@ namespace BigButton
                 return;
             }
             conversationHistory.Clear();
+            if (GeminiConfigured && GoshaMemory.Enabled) conversationHistory.AddRange(GoshaMemory.Recent());
             lastDesktopDraft = ""; lastDesktopDraftStatus = "";
             GoshaDiagnostics.Write("conversation_start", new { provider = GeminiConfigured ? "Gemini" : "ChatGPT", vision = GeminiVision.Enabled });
             var session = new CancellationTokenSource();
@@ -401,6 +507,7 @@ namespace BigButton
                 if (conversation != session) return;
                 if (failure != null) { GoshaDiagnostics.Write("model_error", new { message = failure }); answer = failure; }
                 GoshaDiagnostics.Write("assistant_turn", new { text = answer });
+                if (GeminiConfigured && failure == null) GoshaMemory.Save(phrase, answer);
                 conversationHistory.Add(request[request.Count - 1]);
                 conversationHistory.Add(new Dictionary<string, object> { {"role", "assistant"}, {"content", answer} });
                 while (conversationHistory.Count > 20) conversationHistory.RemoveRange(0, 2);
