@@ -148,8 +148,9 @@ namespace BigButton
                     "\nРезультат предыдущего ввода: " + lastDesktopDraftStatus +
                     "\nИспользуй этот текст только если Тома продолжает именно ту задачу; не сочиняй заново без просьбы.";
                 
-                GoshaDiagnostics.Write("agent_build", new { revision = "task-recovery-14", tools = "desktop_look,desktop_point,desktop_click,desktop_move,desktop_scroll,desktop_key,desktop_type" });
+                GoshaDiagnostics.Write("agent_build", new { revision = "observe-after-action-15", tools = "desktop_look,desktop_point,desktop_click,desktop_move,desktop_scroll,desktop_key,desktop_type" });
                 int failures = 0;
+                bool needsObservation = false;
                 var attempted = new HashSet<string>();
                 var turnActions = new List<string>();
                 string lastFailure = null;
@@ -172,6 +173,8 @@ namespace BigButton
                             body["tool_config"] = new { function_calling_config = new {
                                 mode = "ANY", allowed_function_names = new[] { cameraCloseRequested ? "camera_close" : "desktop_look" }
                             } };
+                        if (needsObservation)
+                            body["tool_config"] = new { function_calling_config = new { mode = "ANY", allowed_function_names = new[] { "desktop_look" } } };
                         {
                             using (var response = await GeminiSendWithRetry(serializer.Serialize(body), Encoding.UTF8.GetString(plain), ct))
                             {
@@ -190,6 +193,7 @@ namespace BigButton
                                 var calls = parts.Where(p => p.ContainsKey("functionCall")).ToArray();
                                 if (calls.Length == 0)
                                 {
+                                    if (needsObservation) return "Я отправил действие, но не смог проверить, что оно сработало. Давай посмотрим на экран.";
                                     var answer = new StringBuilder();
                                     foreach (var part in parts)
                                     {
@@ -216,7 +220,7 @@ namespace BigButton
                                     GeminiVision.Frame frame = null;
                                     string signature = name + ":" + (args == null ? "" : serializer.Serialize(args.Where(p => p.Key != "frame").OrderBy(p => p.Key).ToDictionary(p => p.Key, p => p.Value)));
                                     bool repeated = name != "desktop_look" && attempted.Contains(signature);
-                                    if (blocked || pointed || args == null)
+                                    if (blocked || pointed || args == null || (needsObservation && name != "desktop_look"))
                                         result = new ToolResult(false, new { reason = "Предыдущее действие не подтверждено." });
                                     else if (repeated)
                                         result = new ToolResult(false, new { reason = "Это действие с такими параметрами уже выполнялось в текущей задаче. Не повторяйте, проверьте результат или выберите другой способ." });
@@ -263,6 +267,8 @@ namespace BigButton
                                     if (name == "camera_open" && result.Success) { cameraAwaiting = true; return "Тома, камера открыта. Поднеси то, что хочешь показать, и скажи: «Посмотри»."; }
                                     if (name == "camera_close" && result.Success) { cameraAwaiting = false; return "Тома, камера закрыта."; }
                                     if (result.Success && name != "desktop_look") attempted.Add(signature);
+                                    if (name == "desktop_look") needsObservation = false;
+                                    else if (result.Success && GeminiVision.Enabled && new[] { "windows_open_https", "windows_launch", "windows_invoke", "desktop_click", "desktop_double_click", "desktop_key", "desktop_scroll", "windows_scroll" }.Contains(name)) needsObservation = true;
                                     if (name != "desktop_look") turnActions.Add(name + ": " + (result.Success ? "success" : "failed"));
                                     if (!result.Success && !pointed)
                                     {
@@ -319,7 +325,7 @@ namespace BigButton
                                     }
                                 }
                                 if (failures >= 3) { GoshaDiagnostics.Write("agent_limit", new { failures = failures, reason = lastFailure, actions = turnActions }); return "Тома, я не смог закончить поручение. Скажи, что сейчас видно на экране, и я помогу с одним следующим шагом."; }
-                                await Task.Delay(350, ct);
+                                await Task.Delay(needsObservation ? 1100 : 350, ct);
                             }
                         }
                     }
