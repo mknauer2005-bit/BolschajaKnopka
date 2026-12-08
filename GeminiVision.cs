@@ -74,14 +74,11 @@ namespace BigButton
             AutomationElement item;
             try { item = AutomationElement.FromPoint(new System.Windows.Point(point.X, point.Y)); }
             catch (ElementNotAvailableException) { return false; }
-            bool browser = IsBrowser(frame);
             for (int depth = 0; item != null && depth < 16; depth++)
             {
                 var info = item.Current;
                 if (info.ProcessId != (int)frame.ProcessId || info.IsPassword ||
                     Private.IsMatch(info.Name ?? "")) return false;
-                if (browser && Regex.IsMatch(info.Name ?? "", @"^(close tab|закрыть вкладку|tab schließen)$", RegexOptions.IgnoreCase))
-                    return false;
                 if (info.ControlType == ControlType.Document || info.ControlType == ControlType.Window) break;
                 item = TreeWalker.RawViewWalker.GetParent(item);
             }
@@ -198,8 +195,8 @@ namespace BigButton
             else if (!Keys.TryGetValue(bare, out vk))
                 return new ToolResult(false, new { reason = "Неизвестная клавиша." });
             bool browser = IsBrowser(frame);
-            if (modifiers.Contains(18) && chord != "ALT+TAB" && chord != "ALT+LEFT" && chord != "ALT+RIGHT" ||
-                browser && ((modifiers.Contains(17) && (bare == "W" || bare == "F4" || bare == "V")) ||
+            if (modifiers.Contains(18) && chord != "ALT+TAB" && chord != "ALT+LEFT" && chord != "ALT+RIGHT" && chord != "ALT+F4" ||
+                browser && ((modifiers.Contains(17) && bare == "V") ||
                     (modifiers.Contains(16) && bare == "INSERT")) ||
                 browser && vk >= 112 && vk <= 123 && vk != 116 && vk != 122)
                 return new ToolResult(false, new { reason = "Эта комбинация недоступна в текущем окне." });
@@ -513,12 +510,17 @@ namespace BigButton
                 if (GetForegroundWindow() != hwnd || DesktopGuide.WindowBounds(hwnd) != bounds)
                     throw new InvalidOperationException("Окно изменилось во время снимка.");
                 token.ThrowIfCancellationRequested();
-                double scale = Math.Min(1.0, 1440.0 / Math.Max(crop.Width, crop.Height));
+                double scale = Math.Min(1.0, 1920.0 / Math.Max(crop.Width, crop.Height));
                 int w = Math.Max(1, (int)(crop.Width * scale)), h = Math.Max(1, (int)(crop.Height * scale));
                 using (var image = new Bitmap(bitmap, w, h))
                 using (var bytes = new MemoryStream())
                 {
-                    image.Save(bytes, ImageFormat.Jpeg);
+                    var encoder = System.Linq.Enumerable.First(ImageCodecInfo.GetImageEncoders(), c => c.MimeType == "image/jpeg");
+                    using (var parameters = new EncoderParameters(1))
+                    {
+                        parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 80L);
+                        image.Save(bytes, encoder, parameters);
+                    }
                     return new Frame { Base64 = Convert.ToBase64String(bytes.ToArray()), Width = w, Height = h,
                         Id = Guid.NewGuid().ToString("N").Substring(0,12), Window = hwnd, ProcessId = pid, Application = SafeProcessName(pid),
                         WindowBounds = bounds, Crop = crop, CapturedUtc = DateTime.UtcNow };
