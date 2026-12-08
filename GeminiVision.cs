@@ -51,6 +51,8 @@ namespace BigButton
                 pid == frame.ProcessId && DesktopGuide.WindowBounds(frame.Window) == frame.WindowBounds;
         }
 
+        [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
+
         internal static Point Pixel(Frame frame, int x, int y)
         {
             if (!Current(frame) || x < 0 || x > 1000 || y < 0 || y > 1000)
@@ -97,6 +99,12 @@ namespace BigButton
             token.ThrowIfCancellationRequested();
             if (!Current(frame) || GetAncestor(WindowFromPoint(point), 2) != frame.Window || !SetCursorPos(point.X, point.Y))
                 return new ToolResult(false, new { reason = "Окно изменилось." });
+            Point actual;
+            if (!GetCursorPos(out actual) || Math.Abs(actual.X - point.X) > 1 || Math.Abs(actual.Y - point.Y) > 1)
+                return new ToolResult(false, new { reason = "Курсор не достиг запрошенной точки." });
+            GoshaDiagnostics.Write("pointer_geometry", new { normalizedX = x, normalizedY = y, pixelX = point.X, pixelY = point.Y,
+                actualX = actual.X, actualY = actual.Y, cropWidth = frame.Crop.Width, cropHeight = frame.Crop.Height,
+                imageWidth = frame.Width, imageHeight = frame.Height });
             uint down = right ? 0x0008u : 0x0002u;
             uint up = right ? 0x0010u : 0x0004u;
             int sent = 0;
