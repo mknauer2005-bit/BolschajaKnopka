@@ -147,7 +147,7 @@ namespace BigButton
             stopConnection.Click += (s, e) => { DisarmWakeWord(); EndConversation(); StopMcp(); ReturnHome(); status.Text = "Защищённое подключение остановлено."; };
             companion.Children.Add(stopConnection);
             var wake = WindowButton("Гоша");
-            wake.Click += async (s,e) => await ArmWakeWord();
+            wake.Click += async (s,e) => { if (conversation == null) { DisarmWakeWord(); await OpenChat(); } };
             companion.Children.Add(wake);
             var companionPanel = new StackPanel { Width = 380 };
             var instructions = Label("Большая кнопка", 19);
@@ -161,18 +161,34 @@ namespace BigButton
                 ResizeMode = ResizeMode.NoResize, WindowStyle = WindowStyle.None,
                 SizeToContent = SizeToContent.WidthAndHeight, Background = Paper, Foreground = Ink, Content = companionPanel
             };
-            StateChanged += (s, e) =>
+            floating.Opacity = 0.94;
+            instructions.FontSize = 25;
+            instructions.MinHeight = 38;
+            var companionTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+            Action updateCompanion = () =>
             {
                 if (closing) return;
-                if (WindowState == WindowState.Minimized)
+                string state = conversation == null ? (wakeArmed ? "Скажите «Гоша»" : "Нажмите «Гоша»") :
+                    conversationSpeaking ? "Я говорю" : conversationBusy ? "Я думаю — подождите" :
+                    status.Text.StartsWith("Готовлю") || status.Text.StartsWith("Распозна") ? "Распознаю — подождите" : "Я слушаю — говорите";
+                instructions.Text = state;
+                instructions.Foreground = conversation != null && !conversationBusy && !conversationSpeaking ? Brushes.DarkGreen : Ink;
+                bool away = WindowState == WindowState.Minimized || (!IsActive && conversation != null);
+                if (away && !floating.IsVisible)
                 {
                     Rect work = SystemParameters.WorkArea;
                     floating.Left = Math.Max(work.Left, work.Right - 392);
-                    floating.Top = Math.Max(work.Top, work.Bottom - 112);
+                    floating.Top = Math.Max(work.Top, work.Bottom - 125);
                     floating.Show();
                 }
-                else floating.Hide();
+                else if (!away && floating.IsVisible) floating.Hide();
             };
+            companionTimer.Tick += (s,e) => updateCompanion();
+            StateChanged += (s,e) => updateCompanion();
+            Activated += (s,e) => updateCompanion();
+            Deactivated += (s,e) => updateCompanion();
+            Loaded += (s,e) => companionTimer.Start();
+            Closed += (s,e) => companionTimer.Stop();
             AutomationProperties.SetName(big, "Включить или остановить защищённое подключение");
             Loaded += async (s, e) => { big.Focus(); if (Environment.GetCommandLineArgs().Length == 1) await ArmWakeWord(); };
             PreviewKeyDown += (s, e) =>
