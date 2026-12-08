@@ -84,23 +84,47 @@ namespace BigButton
                 root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsPasswordProperty, true)) != null)
                 return new ToolResult(false, new { reason = "Это окно может содержать личные данные." });
             if (!InputAllowed(frame)) return new ToolResult(false, new { reason = "Это окно недоступно для управления." });
-            var item = AutomationElement.FromPoint(new System.Windows.Point(point.X, point.Y));
-            if (item == null) return new ToolResult(false, new { reason = "Windows не распознала элемент в этой точке." });
-            for (int depth = 0; depth < 5; depth++)
+            var hit = AutomationElement.FromPoint(new System.Windows.Point(point.X, point.Y));
+            if (hit == null) return new ToolResult(false, new { reason = "Windows не распознала элемент в этой точке." });
+            bool browser = Regex.IsMatch(frame.Application ?? "", @"^(chrome|msedge|firefox)$", RegexOptions.IgnoreCase);
+            var item = hit;
+            AutomationElement selected = null;
+            var roles = new System.Collections.Generic.List<string>();
+            // Browser thumbnails and titles frequently expose an image or text child
+            // rather than the enclosing accessible link. Walk the raw accessibility tree.
+            for (int depth = 0; item != null && depth < 16; depth++)
             {
                 var current = item.Current;
+                roles.Add(current.ControlType.ProgrammaticName);
                 if (current.ProcessId != (int)frame.ProcessId || current.IsPassword || Private.IsMatch(current.Name ?? ""))
+                {
+                    GoshaDiagnostics.Write("click_target", new { application = frame.Application, roles = roles, outcome = "protected" });
                     return new ToolResult(false, new { reason = "Этот элемент недоступен для безопасного нажатия." });
-                if (current.ControlType == ControlType.Hyperlink || current.ControlType == ControlType.Button ||
-                    current.ControlType == ControlType.Edit || current.ControlType == ControlType.TabItem) break;
-                var parent = TreeWalker.ControlViewWalker.GetParent(item);
-                if (parent == null || parent.Current.ControlType == ControlType.Window || parent.Current.ControlType == ControlType.Document) break;
-                item = parent;
+                }
+                if (current.ControlType == ControlType.Window || current.ControlType == ControlType.Document) break;
+                if (current.IsEnabled && !current.IsOffscreen && current.BoundingRectangle.Contains(new System.Windows.Point(point.X, point.Y)))
+                {
+                    bool ordinaryLink = current.ControlType == ControlType.Hyperlink &&
+                        (!String.IsNullOrWhiteSpace(current.Name) || browser);
+                    bool navigationButton = current.ControlType == ControlType.Button &&
+                        SafeNavigation.IsMatch((current.Name ?? "").Trim());
+                    if (ordinaryLink || navigationButton || current.ControlType == ControlType.Edit ||
+                        current.ControlType == ControlType.TabItem)
+                    {
+                        selected = item;
+                        break;
+                    }
+                }
+                item = TreeWalker.RawViewWalker.GetParent(item);
             }
+            if (selected == null)
+            {
+                GoshaDiagnostics.Write("click_target", new { application = frame.Application, roles = roles, outcome = "no_accessible_navigation_target" });
+                return new ToolResult(false, new { reason = "Windows не нашла доступную ссылку или кнопку в этой точке. Попробуйте выбрать заголовок ссылки, а не изображение.", roles = roles });
+            }
+            item = selected;
             var info = item.Current;
-            if (info.ProcessId != (int)frame.ProcessId || info.IsPassword || !info.IsEnabled || info.IsOffscreen ||
-                Private.IsMatch(info.Name ?? "") || !((info.ControlType == ControlType.Button && SafeNavigation.IsMatch((info.Name ?? "").Trim())) || (info.ControlType == ControlType.Edit && !info.IsPassword) || info.ControlType == ControlType.TabItem || (info.ControlType == ControlType.Hyperlink && !String.IsNullOrWhiteSpace(info.Name))))
-                return new ToolResult(false, new { reason = "Безопасность клика не подтверждена. Можно показать стрелку вместо нажатия." });
+            GoshaDiagnostics.Write("click_target", new { application = frame.Application, roles = roles, selectedRole = info.ControlType.ProgrammaticName, outcome = "accepted" });
             if (count == 2 && info.ControlType != ControlType.Edit) return new ToolResult(false, new { reason = "Двойное нажатие разрешено только в обычном текстовом поле." });
             token.ThrowIfCancellationRequested();
             if (!Current(frame) || GetAncestor(WindowFromPoint(point), 2) != frame.Window)
