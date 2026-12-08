@@ -346,6 +346,20 @@ namespace BigButton
             };
             panel.Children.Add(vision);
             panel.Children.Add(new TextBlock { Text = "Снимки могут содержать личные данные. Включайте только с согласия пользователя компьютера. Закрывайте личные страницы перед задачей. Снимки отправляются Google, но не сохраняются в журнале.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,5) });
+            var memory = new CheckBox { Content = "Долговременная память Гоши (Gemini)", IsChecked = GoshaMemory.Enabled, Margin = new Thickness(0, 4, 0, 4) };
+            memory.Click += (s,e) =>
+            {
+                try { EndConversation(); GoshaMemory.SetEnabled(memory.IsChecked == true); }
+                catch { memory.IsChecked = GoshaMemory.Enabled; result.Text = "Не удалось изменить настройку памяти."; }
+            };
+            panel.Children.Add(memory);
+            panel.Children.Add(new TextBlock { Text = "Сохраняет текст успешных разговоров на диске в зашифрованном виде без автоматического срока удаления. Недавние и подходящие записи передаются Gemini при разговоре. Не включайте без согласия собеседника и не диктуйте секреты.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,5) });
+            AddSetting(panel, "Очистить долговременную память", () =>
+            {
+                if (MessageBox.Show(dialog, "Удалить сохранённую историю разговоров Гоши? Это действие необратимо.", "Память Гоши", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                try { EndConversation(); GoshaMemory.Clear(); result.Text = "История удалена. Диагностические журналы не затронуты."; }
+                catch { result.Text = "Не удалось удалить историю."; }
+            });
             var diagnostics = new CheckBox { Content = "Записывать диагностический журнал разговоров и действий", IsChecked = GoshaDiagnostics.Enabled, Margin = new Thickness(0, 4, 0, 4) };
             diagnostics.Click += (s,e) =>
             {
