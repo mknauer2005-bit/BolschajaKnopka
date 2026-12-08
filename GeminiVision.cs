@@ -86,6 +86,17 @@ namespace BigButton
             if (!InputAllowed(frame)) return new ToolResult(false, new { reason = "Это окно недоступно для управления." });
             var item = AutomationElement.FromPoint(new System.Windows.Point(point.X, point.Y));
             if (item == null) return new ToolResult(false, new { reason = "Windows не распознала элемент в этой точке." });
+            for (int depth = 0; depth < 5; depth++)
+            {
+                var current = item.Current;
+                if (current.ProcessId != (int)frame.ProcessId || current.IsPassword || Private.IsMatch(current.Name ?? ""))
+                    return new ToolResult(false, new { reason = "Этот элемент недоступен для безопасного нажатия." });
+                if (current.ControlType == ControlType.Hyperlink || current.ControlType == ControlType.Button ||
+                    current.ControlType == ControlType.Edit || current.ControlType == ControlType.TabItem) break;
+                var parent = TreeWalker.ControlViewWalker.GetParent(item);
+                if (parent == null || parent.Current.ControlType == ControlType.Window || parent.Current.ControlType == ControlType.Document) break;
+                item = parent;
+            }
             var info = item.Current;
             if (info.ProcessId != (int)frame.ProcessId || info.IsPassword || !info.IsEnabled || info.IsOffscreen ||
                 Private.IsMatch(info.Name ?? "") || !((info.ControlType == ControlType.Button && SafeNavigation.IsMatch((info.Name ?? "").Trim())) || (info.ControlType == ControlType.Edit && !info.IsPassword) || info.ControlType == ControlType.TabItem || (info.ControlType == ControlType.Hyperlink && !String.IsNullOrWhiteSpace(info.Name))))
@@ -132,7 +143,7 @@ namespace BigButton
         static readonly System.Collections.Generic.Dictionary<string,byte> Keys =
             new System.Collections.Generic.Dictionary<string,byte>(StringComparer.OrdinalIgnoreCase) {
                 {"TAB",9},{"ESC",27},{"LEFT",37},{"UP",38},{"RIGHT",39},{"DOWN",40},
-                {"HOME",36},{"END",35},{"PAGEUP",33},{"PAGEDOWN",34},{"F5",116},{"F11",122},{"SPACE",32}
+                {"HOME",36},{"END",35},{"PAGEUP",33},{"PAGEDOWN",34},{"F5",116},{"F11",122},{"SPACE",32},{"ENTER",13},{"RETURN",13}
             };
 
         internal static ToolResult PressKey(Frame frame, string key, CancellationToken token)
@@ -143,21 +154,21 @@ namespace BigButton
             bool ctrl = chord.StartsWith("CTRL+");
             bool shift = chord.StartsWith("SHIFT+");
             string bare = ctrl ? chord.Substring(5) : shift ? chord.Substring(6) : chord;
-            bool shortcut = (ctrl && (bare == "A" || bare == "C" || bare == "F" || bare == "L" || bare == "T" || bare == "W" || bare == "TAB" || bare == "HOME" || bare == "END")) || (shift && bare == "TAB");
+            bool shortcut = (ctrl && (bare == "A" || bare == "C" || bare == "V" || bare == "S" || bare == "F" || bare == "L" || bare == "T" || bare == "W" || bare == "TAB" || bare == "HOME" || bare == "END")) || (shift && bare == "TAB");
             if (shortcut && bare.Length == 1) vk = (byte)bare[0];
             else if ((ctrl || shift) && !shortcut || !Keys.TryGetValue(bare, out vk)) return new ToolResult(false, new { reason = "Эта клавиша не разрешена. Используйте безопасную навигацию." });
             if (!InputAllowed(frame)) return new ToolResult(false, new { reason = "Окно недоступно для клавиатуры." });
-            if (ctrl && bare == "C" && !String.Equals(frame.Application, "notepad", StringComparison.OrdinalIgnoreCase)) return new ToolResult(false, new { reason = "Копирование доступно в обычном текстовом редакторе." });
+            if (ctrl && (bare == "C" || bare == "V" || bare == "S") && !String.Equals(frame.Application, "notepad", StringComparison.OrdinalIgnoreCase)) return new ToolResult(false, new { reason = "Копирование доступно в обычном текстовом редакторе." });
             if ((ctrl || shift || bare == "F5" || bare == "F11") && !Regex.IsMatch(frame.Application ?? "", @"^(chrome|msedge|firefox|notepad)$", RegexOptions.IgnoreCase))
                 return new ToolResult(false, new { reason = "Комбинация доступна только в поддерживаемом браузере или редакторе." });
             var focused = AutomationElement.FocusedElement;
             if (focused == null || focused.Current.ProcessId != (int)frame.ProcessId || focused.Current.IsPassword ||
                 Private.IsMatch(focused.Current.Name ?? "")) return new ToolResult(false, new { reason = "Фокус находится вне безопасного поля." });
-            if (bare == "SPACE" && !(focused.Current.ControlType == ControlType.Button && SafeNavigation.IsMatch((focused.Current.Name ?? "").Trim()))) return new ToolResult(false, new { reason = "Пробел доступен для обычной кнопки воспроизведения или навигации." });
+            if ((bare == "SPACE" || bare == "ENTER" || bare == "RETURN") && !((focused.Current.ControlType == ControlType.Button && SafeNavigation.IsMatch((focused.Current.Name ?? "").Trim())) || (focused.Current.ControlType == ControlType.Hyperlink && !String.IsNullOrWhiteSpace(focused.Current.Name)) || (String.Equals(frame.Application, "notepad", StringComparison.OrdinalIgnoreCase) && focused.Current.ControlType == ControlType.Edit))) return new ToolResult(false, new { reason = "Пробел доступен для обычной кнопки воспроизведения или навигации." });
             foreach (int modifier in new[] {16,17,18,91,92})
                 if ((GetAsyncKeyState(modifier) & 0x8000) != 0) return new ToolResult(false, new { reason = "Отпустите клавиши-модификаторы." });
             token.ThrowIfCancellationRequested();
-            if (!Current(frame)) return new ToolResult(false, new { reason = "Окно изменилось." });
+            if (!Current(frame) || !focused.Equals(AutomationElement.FocusedElement)) return new ToolResult(false, new { reason = "Окно или фокус изменились." });
             byte modifierKey = ctrl ? (byte)17 : shift ? (byte)16 : (byte)0;
             if (modifierKey != 0) keybd_event(modifierKey,0,0,UIntPtr.Zero);
             try
