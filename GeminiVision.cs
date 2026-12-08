@@ -71,9 +71,10 @@ namespace BigButton
         static readonly Regex SafeNavigation = new Regex(@"^(back|forward|reload|refresh|search|new tab|play|pause|stop|next|previous|close tab|open|mute|unmute|full screen|fullscreen|exit full screen|назад|впер[её]д|обновить|поиск|найти|новая вкладка|воспроизвести|пауза|остановить|следующ[а-я]+|предыдущ[а-я]+|закрыть вкладку|открыть|полноэкранный режим|выключить звук|включить звук)$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-        internal static ToolResult Click(Frame frame, int x, int y, CancellationToken token)
+        internal static ToolResult Click(Frame frame, int x, int y, CancellationToken token, int count = 1)
         {
             token.ThrowIfCancellationRequested();
+            if (count != 1 && count != 2) return new ToolResult(false, new { reason = "Допустим один или два клика." });
             var point = Pixel(frame, x, y);
             var target = WindowFromPoint(point);
             if (target == IntPtr.Zero || GetAncestor(target, 2) != frame.Window)
@@ -89,12 +90,18 @@ namespace BigButton
             if (info.ProcessId != (int)frame.ProcessId || info.IsPassword || !info.IsEnabled || info.IsOffscreen ||
                 Private.IsMatch(info.Name ?? "") || !((info.ControlType == ControlType.Button && SafeNavigation.IsMatch((info.Name ?? "").Trim())) || (info.ControlType == ControlType.Edit && !info.IsPassword) || info.ControlType == ControlType.TabItem))
                 return new ToolResult(false, new { reason = "Безопасность клика не подтверждена. Можно показать стрелку вместо нажатия." });
+            if (count == 2 && info.ControlType != ControlType.Edit) return new ToolResult(false, new { reason = "Двойное нажатие разрешено только в обычном текстовом поле." });
             token.ThrowIfCancellationRequested();
             if (!Current(frame) || GetAncestor(WindowFromPoint(point), 2) != frame.Window)
                 return new ToolResult(false, new { reason = "Окно изменилось." });
             if (!SetCursorPos(point.X, point.Y)) return new ToolResult(false, new { reason = "Не удалось переместить мышь." });
             mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
             mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+            if (count == 2 && Current(frame) && GetAncestor(WindowFromPoint(point), 2) == frame.Window && info.ControlType == ControlType.Edit)
+            {
+                mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+                mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+            }
             return new ToolResult(true, new { requested = true, verified = false, hint = "Получите новый снимок и проверьте результат." });
         }
 
@@ -125,15 +132,23 @@ namespace BigButton
         static readonly System.Collections.Generic.Dictionary<string,byte> Keys =
             new System.Collections.Generic.Dictionary<string,byte>(StringComparer.OrdinalIgnoreCase) {
                 {"TAB",9},{"ESC",27},{"LEFT",37},{"UP",38},{"RIGHT",39},{"DOWN",40},
-                {"HOME",36},{"END",35},{"PAGEUP",33},{"PAGEDOWN",34}
+                {"HOME",36},{"END",35},{"PAGEUP",33},{"PAGEDOWN",34},{"F5",116},{"F11",122}
             };
 
         internal static ToolResult PressKey(Frame frame, string key, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             byte vk;
-            if (!Keys.TryGetValue(key ?? "", out vk)) return new ToolResult(false, new { reason = "Эта клавиша не разрешена. Используйте безопасную навигацию." });
+            string chord = (key ?? "").Trim().ToUpperInvariant();
+            bool ctrl = chord.StartsWith("CTRL+");
+            bool shift = chord.StartsWith("SHIFT+");
+            string bare = ctrl ? chord.Substring(5) : shift ? chord.Substring(6) : chord;
+            bool shortcut = (ctrl && (bare == "A" || bare == "F" || bare == "L" || bare == "T" || bare == "W" || bare == "TAB" || bare == "HOME" || bare == "END")) || (shift && bare == "TAB");
+            if (shortcut && bare.Length == 1) vk = (byte)bare[0];
+            else if ((ctrl || shift) && !shortcut || !Keys.TryGetValue(bare, out vk)) return new ToolResult(false, new { reason = "Эта клавиша не разрешена. Используйте безопасную навигацию." });
             if (!InputAllowed(frame)) return new ToolResult(false, new { reason = "Окно недоступно для клавиатуры." });
+            if ((ctrl || shift || bare == "F5" || bare == "F11") && !Regex.IsMatch(frame.Application ?? "", @"^(chrome|msedge|firefox|notepad)$", RegexOptions.IgnoreCase))
+                return new ToolResult(false, new { reason = "Комбинация доступна только в поддерживаемом браузере или редакторе." });
             var focused = AutomationElement.FocusedElement;
             if (focused == null || focused.Current.ProcessId != (int)frame.ProcessId || focused.Current.IsPassword ||
                 Private.IsMatch(focused.Current.Name ?? "")) return new ToolResult(false, new { reason = "Фокус находится вне безопасного поля." });
@@ -141,8 +156,14 @@ namespace BigButton
                 if ((GetAsyncKeyState(modifier) & 0x8000) != 0) return new ToolResult(false, new { reason = "Отпустите клавиши-модификаторы." });
             token.ThrowIfCancellationRequested();
             if (!Current(frame)) return new ToolResult(false, new { reason = "Окно изменилось." });
-            keybd_event(vk,0,0,UIntPtr.Zero);
-            keybd_event(vk,0,2,UIntPtr.Zero);
+            byte modifierKey = ctrl ? (byte)17 : shift ? (byte)16 : (byte)0;
+            if (modifierKey != 0) keybd_event(modifierKey,0,0,UIntPtr.Zero);
+            try
+            {
+                keybd_event(vk,0,0,UIntPtr.Zero);
+                keybd_event(vk,0,2,UIntPtr.Zero);
+            }
+            finally { if (modifierKey != 0) keybd_event(modifierKey,0,2,UIntPtr.Zero); }
             return new ToolResult(true, new { requested = true, verified = false, hint = "Проверьте новый снимок." });
         }
 
