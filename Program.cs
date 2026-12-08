@@ -169,11 +169,11 @@ namespace BigButton
             {
                 if (closing) return;
                 string state = conversation == null ? (wakeArmed ? "Скажите «Гоша»" : "Нажмите «Гоша»") :
-                    conversationSpeaking ? "Я говорю" : conversationBusy ? "Я думаю — подождите" :
+                    conversationSpeaking ? "Я говорю" : conversationBusy ? (conversationActing ? "Выполняю поручение" : "Я думаю — подождите") :
                     status.Text.StartsWith("Готовлю") || status.Text.StartsWith("Распозна") ? "Распознаю — подождите" : "Я слушаю — говорите";
                 instructions.Text = state;
                 instructions.Foreground = conversation != null && !conversationBusy && !conversationSpeaking ? Brushes.DarkGreen : Ink;
-                bool away = WindowState == WindowState.Minimized || (!IsActive && conversation != null);
+                bool away = WindowState == WindowState.Minimized || (!IsActive && (conversation != null || wakeArmed));
                 if (away && !floating.IsVisible)
                 {
                     Rect work = SystemParameters.WorkArea;

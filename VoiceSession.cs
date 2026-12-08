@@ -487,17 +487,20 @@ namespace BigButton
             status.Text = "Я слушаю...\n" + pendingSpeech;
         }
 
+        bool conversationActing;
+
         async void ConversationSpeech(CancellationTokenSource session, string phrase)
         {
             if (conversation != session || conversationBusy) return;
             conversationBusy = true;
+            conversationActing = false;
             var turn = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
             conversationTurn = turn;
             var token = turn.Token;
             try
             {
                 GoshaDiagnostics.Write("user_turn", new { text = phrase, provider = GeminiConfigured ? "Gemini" : "ChatGPT" });
-                status.Text = "Вы: " + phrase + "\nДумаю...";
+                status.Text = "Я думаю — подождите.";
                 var request = new List<Dictionary<string, object>>(conversationHistory);
                 request.Add(new Dictionary<string, object> { {"role", "user"}, {"content", phrase} });
                 string answer = null;
@@ -512,7 +515,7 @@ namespace BigButton
                 conversationHistory.Add(request[request.Count - 1]);
                 conversationHistory.Add(new Dictionary<string, object> { {"role", "assistant"}, {"content", answer} });
                 while (conversationHistory.Count > 20) conversationHistory.RemoveRange(0, 2);
-                status.Text = answer;
+                status.Text = "Я говорю.\n" + answer;
                 conversationSpeaking = true;
                 await SpeakAsync(answer, token);
             }

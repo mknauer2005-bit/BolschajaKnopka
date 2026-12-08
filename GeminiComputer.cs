@@ -45,12 +45,16 @@ namespace BigButton
                     new { name = "camera_close", description = "Close the camera preview window when Toma asks to finish using the camera. Does not close other windows.", parametersJsonSchema = new { type = "object", properties = new Dictionary<string, object>() } },
                     new { name = "desktop_look", description = "Capture the actual foreground window image for the current task. Returns a frame ID and image. Look again before every visual action.", parametersJsonSchema = new { type = "object", properties = new Dictionary<string, object>() } },
                     VisualSpec("desktop_point", "Show an arrow at any visible text, word, paragraph, image or control on the last screenshot. No accessibility control ID is needed. Coordinates are normalized to 0..1000 from top-left to bottom-right of the screenshot, not the entire desktop. Use for teaching; never click when asked to show."),
-                    VisualSpec("desktop_click", "Request a real left mouse click at a safe navigation button on the latest screenshot, normalized 0..1000. Unknown or unsafe controls are refused; offer a visual hint. Capture a fresh screenshot and verify after clicking."),
-                    VisualSpec("desktop_double_click", "Double-click an ordinary editable text field on the latest screenshot, to select a word. Capture again afterwards."),
+                    VisualSpec("desktop_click", "Request a real left mouse click at a safe navigation button on the latest screenshot, normalized 0..1000. Use for ordinary visible controls, including links, thumbnails and unnamed buttons. Never click protected, destructive or payment actions. Capture a fresh screenshot and verify after clicking."),
+                    VisualSpec("desktop_double_click", "Double-click an ordinary target on the latest screenshot, for example to select a word. Capture again afterwards."),
+                    VisualSpec("desktop_right_click", "Open the context menu of an ordinary visible object. Inspect the result before selecting a menu item."),
+                    new { name = "desktop_drag", description = "Hold the left mouse button while dragging between two points in the same window and always release it. Use for text selection or ordinary drag and drop. Verify with a new screenshot.", parametersJsonSchema = new { type = "object", properties = new {
+                        frame = new { type = "string" }, x = new { type = "integer", minimum = 0, maximum = 1000 }, y = new { type = "integer", minimum = 0, maximum = 1000 },
+                        endX = new { type = "integer", minimum = 0, maximum = 1000 }, endY = new { type = "integer", minimum = 0, maximum = 1000 } }, required = new[] { "frame", "x", "y", "endX", "endY" } } },
                     VisualSpec("desktop_move", "Move the physical mouse pointer to a point on the fresh screenshot, without clicking."),
-                    new { name = "desktop_scroll", description = "Move to the visible point and scroll the physical mouse wheel. Negative steps scroll down, positive scroll up. Capture a fresh screenshot afterwards.", parametersJsonSchema = new { type = "object", properties = new {
-                        frame = new { type = "string" }, x = new { type = "integer", minimum = 0, maximum = 1000 }, y = new { type = "integer", minimum = 0, maximum = 1000 }, steps = new { type = "integer", minimum = -3, maximum = 3 } }, required = new[] { "frame", "x", "y", "steps" } } },
-                    new { name = "desktop_key", description = "Press one navigation key in the currently visible window. Allowed TAB, ESC, LEFT, RIGHT, UP, DOWN, HOME, END, PAGEUP, PAGEDOWN. Also supports F5, F11, CTRL+A/F/L/T/W/TAB/HOME/END and SHIFT+TAB in supported ordinary browser/editor windows. No arbitrary shortcuts or submission.", parametersJsonSchema = new { type = "object", properties = new {
+                    new { name = "desktop_scroll", description = "Move to the visible point and scroll the physical mouse wheel. Negative steps scroll down or left, positive scroll up or right. Use horizontal=true for the horizontal wheel. Capture a fresh screenshot afterwards.", parametersJsonSchema = new { type = "object", properties = new {
+                        frame = new { type = "string" }, x = new { type = "integer", minimum = 0, maximum = 1000 }, y = new { type = "integer", minimum = 0, maximum = 1000 }, steps = new { type = "integer", minimum = -3, maximum = 3 }, horizontal = new { type = "boolean" } }, required = new[] { "frame", "x", "y", "steps" } } },
+                    new { name = "desktop_key", description = "Press an ordinary key or chord in the active window. Supports letters A–Z, digits, F1–F12 subject to window context, TAB, ESC, BACKSPACE, INSERT, arrows, HOME, END, PAGEUP, PAGEDOWN, SPACE and ENTER. Combine CTRL and SHIFT for editing or tab navigation. Use ALT+TAB for switching applications or ALT+LEFT/RIGHT for browser history. Verify afterwards. Never use keys for protected or destructive operations.", parametersJsonSchema = new { type = "object", properties = new {
                         frame = new { type = "string" }, key = new { type = "string" } }, required = new[] { "frame", "key" } } },
                     new { name = "desktop_type", description = "Enter public, nonconfidential text into the currently focused editable field, without submitting. Requires fresh screenshot.", parametersJsonSchema = new { type = "object", properties = new {
                         frame = new { type = "string" }, text = new { type = "string" } }, required = new[] { "frame", "text" } } }
@@ -96,10 +100,10 @@ namespace BigButton
                 catch { return new ToolResult(false, new { reason = "Ввод не выполнен." }); }
                 finally { geminiFrame = null; }
             }
-            if (name == "desktop_point" || name == "desktop_click" || name == "desktop_double_click" || name == "desktop_move" || name == "desktop_scroll")
+            if (name == "desktop_point" || name == "desktop_click" || name == "desktop_double_click" || name == "desktop_move" || name == "desktop_scroll" || name == "desktop_drag" || name == "desktop_right_click")
             {
                 object f, x, y;
-                if (geminiFrame == null || args.Count != (name == "desktop_scroll" ? 4 : 3) || !args.TryGetValue("frame", out f) ||
+                if (geminiFrame == null || args.Count != (name == "desktop_drag" ? 5 : name == "desktop_scroll" ? (args.ContainsKey("horizontal") ? 5 : 4) : 3) || !args.TryGetValue("frame", out f) ||
                     !args.TryGetValue("x", out x) || !args.TryGetValue("y", out y) ||
                     !String.Equals(f as string, geminiFrame.Id, StringComparison.Ordinal) || !(x is int) || !(y is int))
                     return new ToolResult(false, new { reason = "Сначала получите свежий снимок и укажите его ID и координаты." });
@@ -112,14 +116,24 @@ namespace BigButton
                     }
                     CloseHint();
                     if (name == "desktop_move") return GeminiVision.MoveOrScroll(geminiFrame, (int)x, (int)y, 0, token);
+                    if (name == "desktop_drag")
+                    {
+                        object endX, endY;
+                        if (!args.TryGetValue("endX", out endX) || !args.TryGetValue("endY", out endY) || !(endX is int) || !(endY is int))
+                            return new ToolResult(false, new { reason = "Укажите конечные координаты перетаскивания." });
+                        return GeminiVision.Drag(geminiFrame, (int)x, (int)y, (int)endX, (int)endY, token);
+                    }
                     if (name == "desktop_scroll")
                     {
                         object steps;
                         if (!args.TryGetValue("steps", out steps) || !(steps is int) || (int)steps == 0)
                             return new ToolResult(false, new { reason = "Укажите ненулевое число шагов прокрутки от -3 до 3." });
-                        return GeminiVision.MoveOrScroll(geminiFrame, (int)x, (int)y, (int)steps, token);
+                        object horizontal;
+                        if (args.TryGetValue("horizontal", out horizontal) && !(horizontal is bool))
+                            return new ToolResult(false, new { reason = "Укажите горизонтальную прокрутку как логическое значение." });
+                        return GeminiVision.MoveOrScroll(geminiFrame, (int)x, (int)y, (int)steps, token, horizontal is bool && (bool)horizontal);
                     }
-                    return GeminiVision.Click(geminiFrame, (int)x, (int)y, token, name == "desktop_double_click" ? 2 : 1);
+                    return GeminiVision.Click(geminiFrame, (int)x, (int)y, token, name == "desktop_double_click" ? 2 : 1, name == "desktop_right_click");
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (InvalidOperationException ex) { return new ToolResult(false, new { reason = ex.Message }); }
