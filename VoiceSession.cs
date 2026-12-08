@@ -140,9 +140,9 @@ namespace BigButton
                 if (!wakeArmed || generation != wakeGeneration || closing) return;
                 await portable.StartAsync((words, confidence) => Dispatcher.BeginInvoke(new Action(async () =>
                 {
-                    if (!wakeArmed || generation != wakeGeneration || closing || confidence < .60f) return;
+                    if (!wakeArmed || generation != wakeGeneration || closing || confidence < .45f) return;
                     string phrase = (words ?? "").Trim().TrimEnd('.', '!', '?', ',').Trim();
-                    if (!String.Equals(phrase, "гоша", StringComparison.OrdinalIgnoreCase)) return;
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(phrase, @"^(?:эй\s+|слушай\s+)?гоша[!,.?]*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return;
                     DisarmWakeWord();
                     await OpenChat();
                 })), () => Dispatcher.BeginInvoke(new Action(() =>
@@ -287,13 +287,14 @@ namespace BigButton
                 if (conversation != session) return;
                 bool echo = IsSpeechEcho(words);
                 string recognizedCommand = EchoNormalize(words);
+                recognizedCommand = System.Text.RegularExpressions.Regex.Replace(recognizedCommand, @"^(?:и|ну|эй)\s+(?=гоша\s)", "");
                 bool stopCommand = recognizedCommand == "гоша стоп" || recognizedCommand == "гоша подожди" || recognizedCommand == "гоша остановись";
                 stopCommand = stopCommand || (!conversationSpeaking &&
                     (recognizedCommand == "стоп" || recognizedCommand == "остановись"));
                 if (whisper != null && !stopCommand) return;
                 if (whisper != null && (recognizedCommand == "стоп" || recognizedCommand == "остановись") &&
                     (conversationSpeaking || DateTime.UtcNow <= echoUntil)) return;
-                bool accepted = confidence >= .60f && !echo && ((!conversationSpeaking && DateTime.UtcNow > echoUntil) || stopCommand);
+                bool accepted = confidence >= .60f && !echo && ((!conversationBusy && !conversationSpeaking && DateTime.UtcNow > echoUntil) || stopCommand);
                 bool uncertain = confidence < .60f && !echo && !conversationSpeaking &&
                     !conversationBusy && DateTime.UtcNow > echoUntil && !String.IsNullOrWhiteSpace(words);
                 GoshaDiagnostics.Write("recognition", new { model = portable.Available ? WhisperSpeech.ModelName(SpeechEngine.Vosk) : "system-speech", durationMs, processingMs, error = (string)null, text = words, confidence = confidence, speaking = conversationSpeaking, echo = echo, accepted = accepted, uncertain = uncertain, reason = accepted ? null : echo ? "playback_echo" : uncertain ? "low_confidence" : "playback_or_low_confidence" });
@@ -461,7 +462,7 @@ namespace BigButton
         {
             string phrase = (words ?? "").Trim().TrimEnd('.', '!', '?', ',').Trim();
             if (phrase.Length < 2 || conversation != session) return;
-            string command = phrase.ToLowerInvariant();
+            string command = System.Text.RegularExpressions.Regex.Replace(phrase.ToLowerInvariant(), @"^(?:и|ну|эй)\s+(?=гоша\s)", "");
             if (command == "гоша стоп" || (!conversationSpeaking && (command == "стоп" || command == "остановись")))
             {
                 EndConversation(); StopMcp(); CloseHint(); status.Text = "Разговор остановлен.";
@@ -479,7 +480,7 @@ namespace BigButton
             // the assistant's own voice as a new task. Explicit name/stop can interrupt.
             if (conversationSpeaking) return;
             if (DateTime.UtcNow < echoUntil) { GoshaDiagnostics.Write("recognition_guard", new { reason = "playback_tail", text = phrase }); return; }
-            if (conversationBusy && conversationTurn != null) conversationTurn.Cancel();
+            if (conversationBusy) { GoshaDiagnostics.Write("recognition_guard", new { reason = "busy" }); return; }
             if (pendingSpeech.Length + phrase.Length > 4000) return;
             pendingSpeech = (pendingSpeech + " " + phrase).Trim();
             lastSpeech = DateTime.UtcNow;
