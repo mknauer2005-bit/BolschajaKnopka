@@ -13,6 +13,8 @@ namespace BigButton
         WindowsTools geminiDesktop;
         GeminiVision.Frame geminiFrame;
         string geminiCurrentTool;
+        readonly Dictionary<string, DateTime> recentGeminiUrls = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+
         void ResetGeminiDesktop() { geminiDesktop = null; geminiCurrentTool = null; geminiFrame = null; }
 
         bool ConfirmGeminiDesktop(string question)
@@ -128,7 +130,25 @@ namespace BigButton
             if (name != "windows_read_volume" && name != "windows_windows" && name != "windows_apps") geminiFrame = null;
             if (geminiDesktop == null) geminiDesktop = new WindowsTools(ConfirmGeminiDesktop, ShowHint, true);
             geminiCurrentTool = name;
-            try { return geminiDesktop.Execute(name, args, token); }
+            try
+            {
+                if (name == "windows_open_https")
+                {
+                    object value;
+                    Uri url;
+                    if (!args.TryGetValue("url", out value) || !(value is string) || !WindowsTools.IsPublicUrl((string)value, out url))
+                        return new ToolResult(false, new { reason = "Нужен обычный общедоступный адрес сайта." });
+                    var now = DateTime.UtcNow;
+                    foreach (var old in recentGeminiUrls.Where(p => (now - p.Value).TotalMinutes > 2).Select(p => p.Key).ToArray())
+                        recentGeminiUrls.Remove(old);
+                    if (recentGeminiUrls.ContainsKey(url.AbsoluteUri))
+                        return new ToolResult(false, new { reason = "Этот адрес недавно уже открывался. Не создавайте ещё одну вкладку. Проверьте уже открытое окно.", duplicate = true });
+                    var opened = geminiDesktop.Execute(name, args, token);
+                    if (opened.Success) recentGeminiUrls[url.AbsoluteUri] = now;
+                    return opened;
+                }
+                return geminiDesktop.Execute(name, args, token);
+            }
             finally { geminiCurrentTool = null; }
         }
     }
