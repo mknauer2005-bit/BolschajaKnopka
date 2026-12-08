@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
@@ -14,9 +14,12 @@ namespace BigButton
 {
     static class Program
     {
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
         [STAThread]
         public static int Main(string[] args)
         {
+            SetProcessDPIAware();
             string mode = args.Length == 1 ? args[0] : "";
             if (args.Length == 5 && args[0] == "--asr-benchmark") return SpeechBenchmark.Run(args[1], args[2], args[3], args[4]);
             if (mode == "--self-test") return SelfTest.Run();
@@ -105,7 +108,8 @@ namespace BigButton
 
         public MainWindow()
         {
-            Title = "Большая кнопка";
+            Title = "Большая кнопка — " + BuildInfo.Identity;
+            GoshaDiagnostics.Write("application_build", new { version = BuildInfo.Identity, executable = Process.GetCurrentProcess().MainModule.FileName });
             WindowStyle = WindowStyle.None;
             WindowState = WindowState.Maximized;
             ResizeMode = ResizeMode.NoResize;

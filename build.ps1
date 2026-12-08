@@ -1,4 +1,4 @@
-param([ValidatePattern('^[A-Za-z0-9][A-Za-z0-9.-]*\.exe$')][string]$OutputName = 'BigButton.exe', [switch]$SkipWhisper)
+﻿param([ValidatePattern('^[A-Za-z0-9][A-Za-z0-9.-]*\.exe$')][string]$OutputName = 'BigButton.exe', [switch]$SkipWhisper)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
@@ -26,7 +26,15 @@ try {
     }
     if (!$SkipWhisper) { & (Join-Path $PSScriptRoot 'Prepare-Speech.ps1') }
     # Commands.cs is retained as a stage-2 reference and is not part of this application.
+    $revision = (& git rev-parse --short=12 HEAD).Trim()
+    if ($LASTEXITCODE) { throw 'Cannot determine build revision.' }
+    $dirty = & git status --porcelain --untracked-files=no
+    if ($dirty) { $revision += '-dirty' }
+    $identity = '2026.12.8.' + $revision
+    $generated = Join-Path $PSScriptRoot 'release\BuildInfo.g.cs'
+    [IO.File]::WriteAllText($generated, ('namespace BigButton { static class BuildInfo { internal const string Identity = "' + $identity + '"; } }'))
     $sources = Get-ChildItem -File -Filter '*.cs' | Where-Object { $_.Name -notin @('Commands.cs','EmbeddedChat.cs') } | Select-Object -ExpandProperty FullName
+    $sources = @($sources) + @($generated)
     & "$framework\csc.exe" /nologo /utf8output /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:release/$OutputName" @refs "/reference:$($speech.FullName)" /reference:System.Xaml.dll /reference:System.Web.dll /reference:System.Web.Extensions.dll /reference:System.Net.Http.dll /reference:System.Security.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll @sources
     if ($LASTEXITCODE) { throw "Compiler exited with $LASTEXITCODE" }
 } finally { Pop-Location }

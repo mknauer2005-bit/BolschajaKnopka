@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -44,23 +44,6 @@ namespace BigButton
             if (target.Element != null && (target.Element.Current.IsOffscreen || !target.Element.Current.IsEnabled || target.Element.Current.BoundingRectangle != target.ButtonBounds)) return null;
             var button = target.ButtonBounds;
             var crop = new Int32Rect((int)button.X, (int)button.Y, (int)button.Width, (int)button.Height);
-            BitmapImage screenshot;
-            using (var bitmap = new System.Drawing.Bitmap(crop.Width, crop.Height))
-            using (var graphics = System.Drawing.Graphics.FromImage(bitmap))
-            using (var bytes = new MemoryStream())
-            {
-                graphics.CopyFromScreen(crop.X, crop.Y, 0, 0, bitmap.Size);
-                bitmap.Save(bytes, ImageFormat.Png);
-                bytes.Position = 0;
-                screenshot = new BitmapImage();
-                screenshot.BeginInit();
-                screenshot.CacheOption = BitmapCacheOption.OnLoad;
-                screenshot.StreamSource = bytes;
-                screenshot.EndInit();
-                screenshot.Freeze();
-            }
-            if (GetForegroundWindow() != target.Window || WindowBounds(target.Window) != target.WindowBounds) return null;
-
             int width = Math.Max(365, crop.Width + 310);
             var monitor = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(crop.X, crop.Y)).Bounds;
             bool labelOnLeft = crop.X + width > monitor.Right && crop.X + crop.Width + 4 - width >= monitor.Left;
@@ -68,7 +51,7 @@ namespace BigButton
             int height = Math.Max(62, crop.Height + 12);
             var canvas = new Canvas { Width = width, Height = height };
             var outline = new Border { Width = crop.Width + 8, Height = crop.Height + 8, BorderBrush = Brushes.Gold,
-                BorderThickness = new Thickness(4), Child = new Image { Source = screenshot, Stretch = Stretch.Fill } };
+                BorderThickness = new Thickness(4), Background = Brushes.Transparent, IsHitTestVisible = false };
             Canvas.SetLeft(outline, highlightX);
             canvas.Children.Add(outline);
             double x = crop.Width + 11, y = (crop.Height + 8) / 2.0;
@@ -86,7 +69,7 @@ namespace BigButton
             {
                 Width = width, Height = height, ShowActivated = false, ShowInTaskbar = false, Topmost = true,
                 AllowsTransparency = true, Background = Brushes.Transparent, WindowStyle = WindowStyle.None,
-                ResizeMode = ResizeMode.NoResize, Content = new Viewbox { Child = canvas, Stretch = Stretch.Fill }
+                ResizeMode = ResizeMode.NoResize, IsHitTestVisible = false, Focusable = false, Content = new Viewbox { Child = canvas, Stretch = Stretch.Fill }
             };
             window.SourceInitialized += (s, e) =>
             {

@@ -13,9 +13,10 @@ namespace BigButton
         WindowsTools geminiDesktop;
         GeminiVision.Frame geminiFrame;
         string geminiCurrentTool;
+        bool geminiOutcomeConfirmed;
         readonly Dictionary<string, DateTime> recentGeminiUrls = new Dictionary<string, DateTime>(StringComparer.Ordinal);
 
-        void ResetGeminiDesktop() { geminiDesktop = null; geminiCurrentTool = null; geminiFrame = null; }
+        void ResetGeminiDesktop() { geminiDesktop = null; geminiCurrentTool = null; geminiFrame = null; geminiOutcomeConfirmed = false; }
 
         bool ConfirmGeminiDesktop(string question)
         {
@@ -41,6 +42,7 @@ namespace BigButton
                     schema.Remove("additionalProperties");
                     return (object)new { name = s["name"], description = s["description"], parametersJsonSchema = schema };
                 }).Concat(new object[] {
+                    new { name = "desktop_confirm_result", description = "Assess whether the user's entire requested outcome is visibly achieved using the latest observation and Windows state. A screenshot or requested=true alone is insufficient. Supply concrete observed evidence and achieved=false if uncertain. Call before reporting completion.", parametersJsonSchema = new { type = "object", properties = new { frame = new { type = "string" }, achieved = new { type = "boolean" }, evidence = new { type = "string" } }, required = new[] { "frame", "achieved", "evidence" } } },
                     new { name = "camera_open", description = "Open the camera preview window only when Toma explicitly asks to use the camera or show a physical object. After opening, wait for her next spoken request before looking at the preview. Never start recording.", parametersJsonSchema = new { type = "object", properties = new Dictionary<string, object>() } },
                     new { name = "camera_close", description = "Close the camera preview window when Toma asks to finish using the camera. Does not close other windows.", parametersJsonSchema = new { type = "object", properties = new Dictionary<string, object>() } },
                     new { name = "desktop_look", description = "Capture the actual foreground window image for the current task. Returns a frame ID and image. Look again before every visual action.", parametersJsonSchema = new { type = "object", properties = new Dictionary<string, object>() } },
@@ -76,6 +78,19 @@ namespace BigButton
             token.ThrowIfCancellationRequested();
             if (conversation == null || !conversationBusy)
                 return new ToolResult(false, new { reason = "Голосовая задача не активна." });
+            if (name == "desktop_confirm_result")
+            {
+                object id, achieved, evidence;
+                if (geminiFrame == null || !GeminiVision.Current(geminiFrame) ||
+                    !args.TryGetValue("frame", out id) || !Equals(id, geminiFrame.Id) ||
+                    !args.TryGetValue("achieved", out achieved) || !(achieved is bool) ||
+                    !args.TryGetValue("evidence", out evidence) || !(evidence is string) || String.IsNullOrWhiteSpace((string)evidence))
+                    return new ToolResult(false, new { reason = "Нужны актуальное наблюдение и конкретные признаки результата." });
+                geminiOutcomeConfirmed = (bool)achieved;
+                GoshaDiagnostics.Write("task_state", new { state = geminiOutcomeConfirmed ? "result_confirmed_by_model" : "not_completed" });
+                return new ToolResult(true, new { confirmed = geminiOutcomeConfirmed });
+            }
+            geminiOutcomeConfirmed = false;
             if (name == "camera_open" || name == "camera_close")
             {
                 if (args.Count != 0) return new ToolResult(false, new { reason = "Камера не принимает параметров." });
