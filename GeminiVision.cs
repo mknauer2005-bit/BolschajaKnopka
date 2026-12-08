@@ -107,8 +107,19 @@ namespace BigButton
                     bool ordinaryLink = current.ControlType == ControlType.Hyperlink &&
                         (!String.IsNullOrWhiteSpace(current.Name) || browser);
                     bool navigationButton = current.ControlType == ControlType.Button &&
-                        SafeNavigation.IsMatch((current.Name ?? "").Trim());
-                    if (ordinaryLink || navigationButton || current.ControlType == ControlType.Edit ||
+                        (SafeNavigation.IsMatch((current.Name ?? "").Trim()) ||
+                         (browser && Regex.IsMatch((current.Name ?? "").Trim(),
+                          @"^(?:play(?: video)?|pause(?: video)?|resume(?: playback)?|watch(?: video)?|воспроизвести(?: видео)?|смотреть(?: видео)?|продолжить(?: воспроизведение)?|пауза(?: видео)?|abspielen|wiedergabe|video abspielen)(?:\s*\([^)]{1,40}\))?$",
+                          RegexOptions.IgnoreCase)));
+                    // A browser result can expose InvokePattern on a list item,
+                    // image or custom control instead of a Hyperlink role.
+                    object invoke;
+                    bool mediaResult = browser && (current.ControlType == ControlType.ListItem ||
+                        current.ControlType == ControlType.Image || current.ControlType == ControlType.Custom) &&
+                        !String.IsNullOrWhiteSpace(current.Name) &&
+                        current.TryGetCurrentPattern(InvokePattern.Pattern, out invoke) &&
+                        Regex.IsMatch(current.Name, @"(?i)\b(video|watch|play|видео|смотреть|воспроизвести|abspielen)\b");
+                    if (ordinaryLink || navigationButton || mediaResult || current.ControlType == ControlType.Edit ||
                         current.ControlType == ControlType.TabItem)
                     {
                         selected = item;
