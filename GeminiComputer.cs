@@ -12,11 +12,16 @@ namespace BigButton
     {
         WindowsTools geminiDesktop;
         GeminiVision.Frame geminiFrame;
+        GeminiVision.Frame geminiLastObservedFrame;
         string geminiCurrentTool;
         bool geminiOutcomeConfirmed;
+        string geminiTeachingExplanation;
+        string geminiStateObservation;
+        DateTime geminiStateTime;
+        Func<bool> geminiStateStillCurrent;
         readonly Dictionary<string, DateTime> recentGeminiUrls = new Dictionary<string, DateTime>(StringComparer.Ordinal);
 
-        void ResetGeminiDesktop() { geminiDesktop = null; geminiCurrentTool = null; geminiFrame = null; geminiOutcomeConfirmed = false; }
+        void ResetGeminiDesktop() { geminiDesktop = null; geminiCurrentTool = null; geminiFrame = null; geminiLastObservedFrame = null; geminiOutcomeConfirmed = false; geminiTeachingExplanation = null; geminiStateObservation = null; geminiStateStillCurrent = null; }
 
         bool ConfirmGeminiDesktop(string question)
         {
@@ -25,10 +30,11 @@ namespace BigButton
             return conversation != null && conversationBusy &&
                 (geminiCurrentTool == "windows_launch" ||
                  geminiCurrentTool == "windows_open_https" ||
+                 geminiCurrentTool == "windows_open_path" ||
                  geminiCurrentTool == "windows_inspect");
         }
         static readonly string[] GeminiDesktopNames = {
-            "windows_read_volume", "windows_set_volume", "windows_windows", "windows_inspect", "windows_window_action",
+            "windows_read_volume", "windows_set_volume", "windows_file_info", "windows_open_path", "windows_windows", "windows_inspect", "windows_window_action",
             "windows_invoke", "windows_set_text", "windows_scroll", "windows_hint",
             "windows_apps", "windows_launch", "windows_open_https"
         };
@@ -40,9 +46,10 @@ namespace BigButton
                 .Select(s => {
                     var schema = (Dictionary<string, object>)s["inputSchema"];
                     schema.Remove("additionalProperties");
+                    if ((string)s["name"] == "windows_hint") AddTeachingExplanation(schema);
                     return (object)new { name = s["name"], description = s["description"], parametersJsonSchema = schema };
                 }).Concat(new object[] {
-                    new { name = "desktop_confirm_result", description = "Assess whether the user's entire requested outcome is visibly achieved using the latest observation and Windows state. A screenshot or requested=true alone is insufficient. Supply concrete observed evidence and achieved=false if uncertain. Call before reporting completion.", parametersJsonSchema = new { type = "object", properties = new { frame = new { type = "string" }, achieved = new { type = "boolean" }, evidence = new { type = "string" } }, required = new[] { "frame", "achieved", "evidence" } } },
+                    new { name = "desktop_confirm_result", description = "Assess whether the user's entire requested outcome is visibly achieved using the latest observation and Windows state. The frame may be a screenshot ID OR a windows-* state observation ID from volume/window tools. Windows state is rechecked locally. A screenshot or requested=true alone is insufficient. Supply concrete observed evidence and achieved=false if uncertain. Call before reporting completion.", parametersJsonSchema = new { type = "object", properties = new { frame = new { type = "string" }, achieved = new { type = "boolean" }, evidence = new { type = "string" } }, required = new[] { "frame", "achieved", "evidence" } } },
                     new { name = "camera_open", description = "Open the camera preview window only when Toma explicitly asks to use the camera or show a physical object. After opening, wait for her next spoken request before looking at the preview. Never start recording.", parametersJsonSchema = new { type = "object", properties = new Dictionary<string, object>() } },
                     new { name = "camera_close", description = "Close the camera preview window when Toma asks to finish using the camera. Does not close other windows.", parametersJsonSchema = new { type = "object", properties = new Dictionary<string, object>() } },
                     new { name = "desktop_look", description = "Capture the actual foreground window image for the current task. Returns a frame ID and image. Look again before every visual action.", parametersJsonSchema = new { type = "object", properties = new Dictionary<string, object>() } },
@@ -65,6 +72,9 @@ namespace BigButton
 
         static object VisualSpec(string name, string description)
         {
+            if (name == "desktop_point") return new { name = name, description = description + " Supply explanation BEFORE showing: explain the unfamiliar concept and purpose in plain Russian, which mouse button to press and where, expected result, then wait. One element only. The explanation is spoken locally without another model request.", parametersJsonSchema = new {
+                type = "object", properties = new { frame = new { type = "string" }, x = new { type = "integer", minimum = 0, maximum = 1000 }, y = new { type = "integer", minimum = 0, maximum = 1000 }, explanation = new { type = "string", minLength = 30, maxLength = 1500 } }, required = new[] { "frame", "x", "y", "explanation" }
+            } };
             return new { name = name, description = description, parametersJsonSchema = new {
                 type = "object", properties = new { frame = new { type = "string" },
                     x = new { type = "integer", minimum = 0, maximum = 1000 },
@@ -73,16 +83,35 @@ namespace BigButton
             } };
         }
 
+        static void AddTeachingExplanation(Dictionary<string, object> schema)
+        {
+            ((Dictionary<string, object>)schema["properties"])["explanation"] = new { type = "string", minLength = 30, maxLength = 1500, description = "Explain in plain Russian what this element means, its purpose, exact mouse action and expected result. One step, then wait." };
+            schema["required"] = new[] { "control", "explanation" };
+        }
+
         ToolResult ExecuteGeminiDesktop(string name, Dictionary<string, object> args, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             if (conversation == null || !conversationBusy)
                 return new ToolResult(false, new { reason = "Голосовая задача не активна." });
+            if (name == "desktop_point" || name == "windows_hint")
+            {
+                object explanation;
+                if (!args.TryGetValue("explanation", out explanation) || !(explanation is string) ||
+                    ((string)explanation).Trim().Length < 30 || ((string)explanation).Length > 1500)
+                    return new ToolResult(false, new { reason = "До показа стрелки составьте содержательное пояснение: что это, зачем нужно, куда и какой кнопкой мыши нажать, что произойдёт. Один элемент и ожидание человека." });
+                geminiTeachingExplanation = ((string)explanation).Trim();
+                args = new Dictionary<string, object>(args);
+                args.Remove("explanation");
+            }
             if (name == "desktop_confirm_result")
             {
                 object id, achieved, evidence;
-                if (geminiFrame == null || !GeminiVision.Current(geminiFrame) ||
-                    !args.TryGetValue("frame", out id) || !Equals(id, geminiFrame.Id) ||
+                bool observed = args.TryGetValue("frame", out id) &&
+                    ((geminiFrame != null && GeminiVision.Current(geminiFrame) && Equals(id, geminiFrame.Id)) ||
+                     (Equals(id, geminiStateObservation) && geminiStateStillCurrent != null &&
+                      (DateTime.UtcNow - geminiStateTime).TotalSeconds <= 45 && geminiStateStillCurrent()));
+                if (!observed ||
                     !args.TryGetValue("achieved", out achieved) || !(achieved is bool) ||
                     !args.TryGetValue("evidence", out evidence) || !(evidence is string) || String.IsNullOrWhiteSpace((string)evidence))
                     return new ToolResult(false, new { reason = "Нужны актуальное наблюдение и конкретные признаки результата." });
@@ -91,6 +120,11 @@ namespace BigButton
                 return new ToolResult(true, new { confirmed = geminiOutcomeConfirmed });
             }
             geminiOutcomeConfirmed = false;
+            if (!new[] { "windows_read_volume", "windows_file_info", "windows_windows", "windows_apps", "windows_inspect" }.Contains(name))
+            {
+                geminiStateObservation = null;
+                geminiStateStillCurrent = null;
+            }
             if (name == "camera_open" || name == "camera_close")
             {
                 if (args.Count != 0) return new ToolResult(false, new { reason = "Камера не принимает параметров." });
@@ -156,7 +190,7 @@ namespace BigButton
                 finally { geminiFrame = null; }
             }
             if (!GeminiDesktopNames.Contains(name)) return new ToolResult(false, new { reason = "Инструмент недоступен." });
-            if (name != "windows_read_volume" && name != "windows_windows" && name != "windows_apps") geminiFrame = null;
+            if (name != "windows_read_volume" && name != "windows_file_info" && name != "windows_windows" && name != "windows_apps") geminiFrame = null;
             if (geminiDesktop == null) geminiDesktop = new WindowsTools(ConfirmGeminiDesktop, ShowHint, true);
             geminiCurrentTool = name;
             try
@@ -164,7 +198,8 @@ namespace BigButton
                 if (name == "windows_window_action")
                 {
                     CloseHint();
-                    return geminiDesktop.WindowAction(args, token);
+                    var changed = geminiDesktop.WindowAction(args, token);
+                    return StateObservation(changed, geminiDesktop.LastWindowVerification);
                 }
                 if (name == "windows_open_https")
                 {
@@ -181,9 +216,25 @@ namespace BigButton
                     if (opened.Success) recentGeminiUrls[url.AbsoluteUri] = now;
                     return opened;
                 }
-                return geminiDesktop.Execute(name, args, token);
+                var result = geminiDesktop.Execute(name, args, token);
+                if (result.Success && (name == "windows_read_volume" || name == "windows_set_volume"))
+                {
+                    int observedVolume = Audio.Change(0);
+                    return StateObservation(result, () => Audio.Change(0) == observedVolume);
+                }
+                return result;
             }
             finally { geminiCurrentTool = null; }
+        }
+
+        ToolResult StateObservation(ToolResult result, Func<bool> verify)
+        {
+            if (!result.Success || verify == null) return result;
+            geminiStateObservation = "windows-" + Guid.NewGuid().ToString("N").Substring(0, 12);
+            geminiStateTime = DateTime.UtcNow;
+            geminiStateStillCurrent = verify;
+            return new ToolResult(true, new { state = result.Data, observation = new { frame = geminiStateObservation,
+                source = "actual Windows state; use this frame for desktop_confirm_result, no screenshot needed for this state" } });
         }
     }
 }

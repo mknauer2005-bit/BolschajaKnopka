@@ -60,11 +60,6 @@ namespace BigButton
                     new Point(x+90,y+9),new Point(x+33,y+9),new Point(x+33,y+21)} };
             if (labelOnLeft) arrow.RenderTransform = new ScaleTransform(-1, 1, width / 2.0, 0);
             canvas.Children.Add(arrow);
-            var label = new TextBlock { Text = target.Element == null ? "Посмотрите сюда" : "Нажмите сюда", Foreground = Brushes.White, Background = Brushes.Black,
-                FontSize = 25, FontWeight = FontWeights.Bold, Padding = new Thickness(8, 3, 8, 3) };
-            Canvas.SetLeft(label, labelOnLeft ? 7 : x + 94);
-            Canvas.SetTop(label, Math.Max(0, y - 18));
-            canvas.Children.Add(label);
             var window = new Window
             {
                 Width = width, Height = height, ShowActivated = false, ShowInTaskbar = false, Topmost = true,
@@ -78,7 +73,7 @@ namespace BigButton
                 SetWindowLongPtr(handle, -20, new IntPtr(style | 0x08000020L));
                 SetWindowPos(handle, new IntPtr(-1), crop.X - 4 - highlightX, crop.Y - 4, width, height, 0x0010);
             };
-            DateTime expires = DateTime.UtcNow.AddSeconds(20);
+            DateTime expires = DateTime.UtcNow.AddMinutes(2);
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
             timer.Tick += (s, e) =>
             {

@@ -30,9 +30,9 @@ try {
     if ($LASTEXITCODE) { throw 'Cannot determine build revision.' }
     $dirty = & git status --porcelain --untracked-files=no
     if ($dirty) { $revision += '-dirty' }
-    $identity = '2026.12.8.' + $revision
+    $identity = '2026.12.12.' + $revision
     $generated = Join-Path $PSScriptRoot 'release\BuildInfo.g.cs'
-    [IO.File]::WriteAllText($generated, ('namespace BigButton { static class BuildInfo { internal const string Identity = "' + $identity + '"; } }'))
+    [IO.File]::WriteAllText($generated, ('[assembly: System.Reflection.AssemblyFileVersion("2026.12.12.0")] [assembly: System.Reflection.AssemblyInformationalVersion("' + $identity + '")] namespace BigButton { static class BuildInfo { internal const string Identity = "' + $identity + '"; } }'))
     $sources = Get-ChildItem -File -Filter '*.cs' | Where-Object { $_.Name -notin @('Commands.cs','EmbeddedChat.cs') } | Select-Object -ExpandProperty FullName
     $sources = @($sources) + @($generated)
     & "$framework\csc.exe" /nologo /utf8output /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:release/$OutputName" @refs "/reference:$($speech.FullName)" /reference:System.Xaml.dll /reference:System.Web.dll /reference:System.Web.Extensions.dll /reference:System.Net.Http.dll /reference:System.Security.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll @sources

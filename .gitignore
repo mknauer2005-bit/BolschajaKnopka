@@ -11,4 +11,7 @@
 !/Start-TunnelTest.ps1
 /Commands.cs
 !/Prepare-Speech.ps1
+!/Install-Gosha.ps1
+!/Verify-Gosha-AfterBoot.ps1
+!/BigButton-Tools-v2.bat
 !/SPEECH.md

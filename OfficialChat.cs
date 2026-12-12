@@ -35,7 +35,13 @@ namespace BigButton
         internal static bool IsEnabled()
         {
             using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
-                return key != null && key.GetValue(ValueName) != null;
+            using (var approved = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"))
+            {
+                string expected = "\"" + System.Reflection.Assembly.GetExecutingAssembly().Location + "\"";
+                var state = approved == null ? null : approved.GetValue(ValueName) as byte[];
+                return key != null && String.Equals(Convert.ToString(key.GetValue(ValueName)), expected, StringComparison.OrdinalIgnoreCase) &&
+                    (state == null || state.Length == 0 || state[0] != 3);
+            }
         }
     }
 }

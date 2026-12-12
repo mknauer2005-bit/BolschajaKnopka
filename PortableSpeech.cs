@@ -185,15 +185,16 @@ namespace BigButton
             using (var speech = new PortableSpeech()) return speech.RecognizeWave(path);
         }
 
-        internal string RecognizeWave(string path)
+        internal string RecognizeWave(string path, string grammar = null)
         {
             LoadModel();
-            IntPtr recognizer = Vosk.NewRecognizer(model, SampleRate);
+            IntPtr recognizer = CreateRecognizer(grammar);
             if (recognizer == IntPtr.Zero) throw new InvalidOperationException();
+            Vosk.SetWords(recognizer, 1);
             try
             {
                 var words = new List<string>();
-                Action<string, float> add = (text, confidence) => words.Add(text);
+                Action<string, float> add = (text, confidence) => { words.Add(text); GoshaDiagnostics.Write("speech_file_result", new { text = text, confidence = confidence, keywordGrammar = grammar != null }); };
                 using (var input = new BinaryReader(File.OpenRead(path)))
                 {
                     if (Encoding.ASCII.GetString(input.ReadBytes(4)) != "RIFF") throw new InvalidDataException();

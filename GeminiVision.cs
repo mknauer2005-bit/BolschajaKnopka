@@ -32,14 +32,40 @@ namespace BigButton
             public int Width, Height;
             public string Id, Application;
             public IntPtr Window;
+            public IntPtr ContextWindow;
             public uint ProcessId;
             public System.Windows.Rect WindowBounds;
+            public System.Windows.Rect ContextBounds;
             public Rectangle Crop;
             public DateTime CapturedUtc;
         }
 
         [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
         [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr handle, uint flags);
+        [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr handle, uint command);
+        [StructLayout(LayoutKind.Sequential)] struct GuiThreadInfo
+        {
+            public int Size, Flags;
+            public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+            public int Left, Top, Right, Bottom;
+        }
+        [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+
+        static bool PointBelongsToFrame(Frame frame, Point point)
+        {
+            IntPtr hit = WindowFromPoint(point), root = GetAncestor(hit, 2);
+            uint pid;
+            if (GetWindowThreadProcessId(root, out pid) == 0 || pid != frame.ProcessId) return false;
+            IntPtr context = frame.ContextWindow == IntPtr.Zero ? frame.Window : frame.ContextWindow;
+            if (root == frame.Window || root == context || GetAncestor(root, 3) == context) return true;
+            var name = new System.Text.StringBuilder(80);
+            GetClassName(root, name, name.Capacity);
+            if (name.ToString() != "#32768") return false;
+            var info = new GuiThreadInfo { Size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
+            uint thread = GetWindowThreadProcessId(frame.Window, out pid);
+            return GetGUIThreadInfo(thread, ref info) && info.MenuOwner != IntPtr.Zero &&
+                (info.MenuOwner == frame.Window || info.MenuOwner == context || GetAncestor(info.MenuOwner, 2) == context);
+        }
         [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
 
@@ -48,7 +74,8 @@ namespace BigButton
             uint pid;
             return Enabled && frame != null && (DateTime.UtcNow - frame.CapturedUtc).TotalSeconds <= 45 &&
                 GetForegroundWindow() == frame.Window && GetWindowThreadProcessId(frame.Window, out pid) != 0 &&
-                pid == frame.ProcessId && DesktopGuide.WindowBounds(frame.Window) == frame.WindowBounds;
+                pid == frame.ProcessId && DesktopGuide.WindowBounds(frame.Window) == frame.WindowBounds &&
+                (frame.ContextWindow == IntPtr.Zero || DesktopGuide.WindowBounds(frame.ContextWindow) == frame.ContextBounds);
         }
 
         [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
@@ -72,7 +99,7 @@ namespace BigButton
 
         static bool PointAllowed(Frame frame, Point point)
         {
-            if (GetAncestor(WindowFromPoint(point), 2) != frame.Window) return false;
+            if (!PointBelongsToFrame(frame, point)) return false;
             AutomationElement item;
             try { item = AutomationElement.FromPoint(new System.Windows.Point(point.X, point.Y)); }
             catch (ElementNotAvailableException) { return false; }
@@ -97,7 +124,7 @@ namespace BigButton
                 return new ToolResult(false, new { reason = "Точка закрыта другим окном или недоступна для безопасного нажатия." });
             }
             token.ThrowIfCancellationRequested();
-            if (!Current(frame) || GetAncestor(WindowFromPoint(point), 2) != frame.Window || !SetCursorPos(point.X, point.Y))
+            if (!Current(frame) || !PointBelongsToFrame(frame, point) || !SetCursorPos(point.X, point.Y))
                 return new ToolResult(false, new { reason = "Окно изменилось." });
             Point actual;
             if (!GetCursorPos(out actual) || Math.Abs(actual.X - point.X) > 1 || Math.Abs(actual.Y - point.Y) > 1)
@@ -111,7 +138,7 @@ namespace BigButton
             for (int i = 0; i < count; i++)
             {
                 token.ThrowIfCancellationRequested();
-                if (GetForegroundWindow() != frame.Window || GetAncestor(WindowFromPoint(point), 2) != frame.Window) break;
+                if (GetForegroundWindow() != frame.Window || !PointBelongsToFrame(frame, point)) break;
                 mouse_event(down, 0, 0, 0, UIntPtr.Zero);
                 mouse_event(up, 0, 0, 0, UIntPtr.Zero);
                 sent++;
@@ -138,7 +165,7 @@ namespace BigButton
                 {
                     if (token.WaitHandle.WaitOne(12)) token.ThrowIfCancellationRequested();
                     var point = new Point(start.X + (end.X - start.X) * i / 12, start.Y + (end.Y - start.Y) * i / 12);
-                    if (!Current(frame) || GetAncestor(WindowFromPoint(point), 2) != frame.Window || !SetCursorPos(point.X, point.Y))
+                    if (!Current(frame) || !PointBelongsToFrame(frame, point) || !SetCursorPos(point.X, point.Y))
                         return new ToolResult(false, new { reason = "Перетаскивание прервано: окно изменилось." });
                 }
             }
@@ -158,7 +185,7 @@ namespace BigButton
         {
             if (!Current(frame) || frame.ProcessId == (uint)Process.GetCurrentProcess().Id) return false;
             var root = AutomationElement.FromHandle(frame.Window);
-            return !Private.IsMatch(root.Current.Name ?? "") &&
+            return !DesktopSafety.NeedsHumanDecision(root) && !Private.IsMatch(root.Current.Name ?? "") &&
                 root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsPasswordProperty, true)) == null;
         }
 
@@ -166,11 +193,11 @@ namespace BigButton
         {
             token.ThrowIfCancellationRequested();
             var point = Pixel(frame, x, y);
-            if (!InputAllowed(frame) || GetAncestor(WindowFromPoint(point), 2) != frame.Window)
+            if (!InputAllowed(frame) || !PointBelongsToFrame(frame, point))
                 return new ToolResult(false, new { reason = "Точка или окно недоступны для управления." });
             if (scroll < -3 || scroll > 3) return new ToolResult(false, new { reason = "Прокрутка: от -3 до 3 шагов." });
             token.ThrowIfCancellationRequested();
-            if (!Current(frame) || GetAncestor(WindowFromPoint(point), 2) != frame.Window || !SetCursorPos(point.X, point.Y)) return new ToolResult(false, new { reason = "Окно изменилось." });
+            if (!Current(frame) || !PointBelongsToFrame(frame, point) || !SetCursorPos(point.X, point.Y)) return new ToolResult(false, new { reason = "Окно изменилось." });
             if (scroll != 0) mouse_event(horizontal ? 0x1000u : 0x0800u, 0, 0, unchecked((uint)(scroll * 120)), UIntPtr.Zero);
             return new ToolResult(true, new { requested = true, verified = false, hint = "Посмотрите новый снимок." });
         }
@@ -299,8 +326,13 @@ namespace BigButton
                 return new ToolResult(false, new { reason = "Окно Блокнота изменилось." });
             string normalized = text.Replace("\r\n", "\n").Replace("\n", "\r\n");
             UIntPtr written;
-            if (EditWrite(edit, 0x000C, UIntPtr.Zero, normalized, 2, 1000, out written) == IntPtr.Zero || written == UIntPtr.Zero)
+            // EM_REPLACESEL reports an ordinary edit to the owning application.
+            // WM_SETTEXT clears the modified flag and could close without a save prompt.
+            if (EditWrite(edit, 0x00C2, new UIntPtr(1), normalized, 2, 1000, out written) == IntPtr.Zero)
                 return new ToolResult(false, new { reason = "Windows не подтвердила запись в текстовое поле Блокнота." });
+            UIntPtr modified;
+            if (EditMessage(edit, 0x00B8, UIntPtr.Zero, IntPtr.Zero, 2, 500, out modified) == IntPtr.Zero || modified == UIntPtr.Zero)
+                return new ToolResult(false, new { reason = "Редактор не отметил текст как несохранённый. Не закрывайте документ; сохраните его и проверьте файл." });
             var buffer = new System.Text.StringBuilder(normalized.Length + 32);
             UIntPtr read;
             bool verified = EditRead(edit, 0x000D, new UIntPtr((uint)buffer.Capacity), buffer, 2, 1000, out read) != IntPtr.Zero &&
@@ -356,7 +388,7 @@ namespace BigButton
         internal static ToolResult TypeText(Frame frame, string text, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            if (String.IsNullOrWhiteSpace(text) || text.Length > 4000 || Private.IsMatch(text) || Regex.IsMatch(text, @"(?i)AIza[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{16,}|-----BEGIN .*PRIVATE KEY-----") ||
+            if (String.IsNullOrEmpty(text) || text.Length > 4000 || Private.IsMatch(text) || Regex.IsMatch(text, @"(?i)AIza[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{16,}|-----BEGIN .*PRIVATE KEY-----") ||
                 System.Linq.Enumerable.Any(text, c => Char.IsControl(c) && c != '\r' && c != '\n' && c != '\t'))
                 return new ToolResult(false, new { reason = "Текст слишком длинный, конфиденциальный или содержит управляющие символы." });
             if (!InputAllowed(frame)) return new ToolResult(false, new { reason = "Окно недоступно для ввода." });
@@ -498,7 +530,7 @@ namespace BigButton
                 throw new InvalidOperationException("Активное окно недоступно для снимка. Откройте обычное окно; настройки помощника не передаются.");
             using (var app = Process.GetProcessById((int)pid))
             {
-                if (Private.IsMatch(app.ProcessName) || Regex.IsMatch(app.ProcessName, @"^(powershell|pwsh|cmd|regedit|mmc|wt|windowsterminal|taskmgr|control|credentialuibroker)$", RegexOptions.IgnoreCase))
+                if (Private.IsMatch(app.ProcessName) || DesktopSafety.RestrictedProcess.IsMatch(app.ProcessName))
                     throw new InvalidOperationException("Это окно не подходит для передачи изображения.");
             }
             var root = AutomationElement.FromHandle(hwnd);
@@ -507,7 +539,26 @@ namespace BigButton
             if (password != null) throw new InvalidOperationException("В окне найдено поле пароля.");
             var bounds = DesktopGuide.WindowBounds(hwnd);
             if (bounds.IsEmpty) throw new InvalidOperationException("Окно недоступно.");
-            var requested = Rectangle.FromLTRB((int)bounds.Left, (int)bounds.Top, (int)bounds.Right, (int)bounds.Bottom);
+            // A ribbon or native menu may be the foreground HWND. Include its
+            // owning application window so the model retains visual context.
+            IntPtr context = hwnd;
+            var contextBounds = bounds;
+            IntPtr owner = GetAncestor(hwnd, 3);
+            uint ownerPid;
+            object windowPattern;
+            bool modal = root.Current.ClassName == "#32770" ||
+                (root.TryGetCurrentPattern(WindowPattern.Pattern, out windowPattern) && ((WindowPattern)windowPattern).Current.IsModal);
+            if (!modal && owner != IntPtr.Zero && owner != hwnd && GetWindowThreadProcessId(owner, out ownerPid) != 0 && ownerPid == pid)
+            {
+                var ownerRoot = AutomationElement.FromHandle(owner);
+                if (Private.IsMatch(ownerRoot.Current.Name ?? "") || ownerRoot.FindFirst(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.IsPasswordProperty, true)) != null)
+                    throw new InvalidOperationException("Окно владельца содержит признаки защищённого интерфейса.");
+                var ownerBounds = DesktopGuide.WindowBounds(owner);
+                if (!ownerBounds.IsEmpty) { context = owner; contextBounds = ownerBounds; }
+            }
+            var captureBounds = System.Windows.Rect.Union(bounds, contextBounds);
+            var requested = Rectangle.FromLTRB((int)captureBounds.Left, (int)captureBounds.Top, (int)captureBounds.Right, (int)captureBounds.Bottom);
             var screen = System.Windows.Forms.Screen.FromHandle(hwnd).Bounds;
             var crop = Rectangle.Intersect(requested, screen);
             if (crop.Width < 80 || crop.Height < 80 || crop.Width > 8000 || crop.Height > 8000)
@@ -515,7 +566,7 @@ namespace BigButton
             using (var bitmap = new Bitmap(crop.Width, crop.Height))
             {
                 using (var g = Graphics.FromImage(bitmap)) g.CopyFromScreen(crop.Location, Point.Empty, crop.Size);
-                if (GetForegroundWindow() != hwnd || DesktopGuide.WindowBounds(hwnd) != bounds)
+                if (GetForegroundWindow() != hwnd || DesktopGuide.WindowBounds(hwnd) != bounds || DesktopGuide.WindowBounds(context) != contextBounds)
                     throw new InvalidOperationException("Окно изменилось во время снимка.");
                 token.ThrowIfCancellationRequested();
                 double scale = Math.Min(1.0, 1920.0 / Math.Max(crop.Width, crop.Height));
@@ -531,7 +582,7 @@ namespace BigButton
                     }
                     return new Frame { Base64 = Convert.ToBase64String(bytes.ToArray()), Width = w, Height = h,
                         Id = Guid.NewGuid().ToString("N").Substring(0,12), Window = hwnd, ProcessId = pid, Application = SafeProcessName(pid),
-                        WindowBounds = bounds, Crop = crop, CapturedUtc = DateTime.UtcNow };
+                        WindowBounds = bounds, ContextWindow = context, ContextBounds = contextBounds, Crop = crop, CapturedUtc = DateTime.UtcNow };
                 }
             }
         }

@@ -105,19 +105,64 @@ namespace BigButton
                     var windows = tools.Execute("windows_windows", args, CancellationToken.None);
                     var items = (object[])serializer.DeserializeObject(serializer.Serialize(windows.Data));
                     var note = items.OfType<Dictionary<string, object>>().FirstOrDefault(item =>
-                        String.Equals(Convert.ToString(item["application"]), "notepad", StringComparison.OrdinalIgnoreCase) && (bool)item["foreground"]);
-                    if (note == null) throw new InvalidOperationException("Foreground Notepad could not be enumerated.");
+                        Convert.ToInt32(item["processId"]) == notepad.Id);
+                    if (note == null) throw new InvalidOperationException("Created Notepad could not be enumerated.");
+                    foreach (string action in new[] { "activate", "minimize", "maximize", "restore", "activate" })
+                    {
+                        var changed = tools.WindowAction(new Dictionary<string, object> { { "window", note["window"] }, { "action", action } }, CancellationToken.None);
+                        log.Add("Windows state verified " + action + ": " + changed.Success);
+                        if (!changed.Success) throw new InvalidOperationException("Windows did not verify " + action);
+                    }
                     var inspection = tools.Execute("windows_inspect", new Dictionary<string, object> { { "window", note["window"] } }, CancellationToken.None);
                     if (!inspection.Success) throw new InvalidOperationException("The selected window was not inspectable.");
                     var controls = (object[])serializer.DeserializeObject(serializer.Serialize(inspection.Data));
                     log.Add("Controls discovered through UI Automation: " + controls.Length);
                     var targetControl = controls.OfType<Dictionary<string, object>>().FirstOrDefault(control =>
-                        Convert.ToString(control["role"]).IndexOf("MenuItem", StringComparison.Ordinal) >= 0);
+                        Convert.ToString(control["label"]) == "Help" || Convert.ToString(control["label"]) == "Справка");
                     if (targetControl == null) throw new InvalidOperationException("No visible menu control was discovered.");
                     var hint = tools.Execute("windows_hint", new Dictionary<string, object> { { "control", targetControl["control"] } }, CancellationToken.None);
                     await System.Threading.Tasks.Task.Delay(500);
                     bool displayed = hint.Success && overlay != null && overlay.IsVisible;
                     log.Add("Real desktop crop and arrow visible: " + displayed);
+                    if (displayed && GeminiVision.Enabled)
+                    {
+                        var frame = GeminiVision.Capture(CancellationToken.None, IntPtr.Zero);
+                        var menuElement = root.FindFirst(System.Windows.Automation.TreeScope.Descendants,
+                            new System.Windows.Automation.AndCondition(
+                                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.MenuItem),
+                                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.NameProperty, Convert.ToString(targetControl["label"]))));
+                        var rect = menuElement.Current.BoundingRectangle;
+                        log.Add("Hint target: " + targetControl["label"] + " " + rect);
+                        int x = (int)Math.Round((rect.X + rect.Width / 2 - frame.Crop.X) * 1000 / (frame.Crop.Width - 1));
+                        int y = (int)Math.Round((rect.Y + rect.Height / 2 - frame.Crop.Y) * 1000 / (frame.Crop.Height - 1));
+                        var clicked = GeminiVision.Click(frame, x, y, CancellationToken.None, 1, false);
+                        log.Add("Physical click through transparent hint: " + clicked.Success);
+                        if (!clicked.Success) throw new InvalidOperationException("Hint intercepted physical click");
+                        await System.Threading.Tasks.Task.Delay(160);
+                        if (overlay != null && overlay.IsVisible) overlay.Close();
+                        frame = GeminiVision.Capture(CancellationToken.None, IntPtr.Zero);
+                        var popup = System.Windows.Automation.AutomationElement.RootElement.FindFirst(System.Windows.Automation.TreeScope.Children,
+                            new System.Windows.Automation.AndCondition(
+                                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ProcessIdProperty, notepad.Id),
+                                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ClassNameProperty, "#32768")));
+                        if (popup == null) popup = root.FindFirst(System.Windows.Automation.TreeScope.Descendants,
+                            new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.Menu));
+                        if (popup == null) throw new InvalidOperationException("Native popup menu did not open");
+                        var item = popup.FindFirst(System.Windows.Automation.TreeScope.Descendants,
+                            new System.Windows.Automation.AndCondition(
+                                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.MenuItem),
+                                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.IsEnabledProperty, true)));
+                        if (item == null) throw new InvalidOperationException("Native popup has no enabled item");
+                        // Help menu of our own empty test window; opening help is reversible.
+                        rect = item.Current.BoundingRectangle;
+                        x = (int)Math.Round((rect.X + rect.Width / 2 - frame.Crop.X) * 1000 / (frame.Crop.Width - 1));
+                        y = (int)Math.Round((rect.Y + rect.Height / 2 - frame.Crop.Y) * 1000 / (frame.Crop.Height - 1));
+                        clicked = GeminiVision.Click(frame, x, y, CancellationToken.None, 1, false);
+                        log.Add("Physical click in owned native popup: " + clicked.Success);
+                        if (!clicked.Success) throw new InvalidOperationException("Native menu click rejected");
+                        frame = GeminiVision.Capture(CancellationToken.None, IntPtr.Zero);
+                        GeminiVision.PressKey(frame, "ESC", CancellationToken.None);
+                    }
                     if (overlay != null && overlay.IsVisible) overlay.Close();
                     var menu = controls.OfType<Dictionary<string, object>>().FirstOrDefault(control =>
                     {

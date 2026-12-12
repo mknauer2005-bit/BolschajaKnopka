@@ -31,13 +31,14 @@ namespace BigButton
                 try { StartupSettings.SetEnabled(mode == "--enable-startup"); return 0; }
                 catch { return 1; }
             }
-            if (args.Length == 2 && args[0] == "--speech-file-test")
+            if (args.Length == 2 && (args[0] == "--speech-file-test" || args[0] == "--wake-file-test"))
             {
                 try
                 {
+                    bool wake = args[0] == "--wake-file-test";
                     string words = PortableSpeech.RecognizeFile(args[1]);
                     File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "speech-test.txt"), words);
-                    return words.Length > 0 ? 0 : 1;
+                    return wake ? (words == "гоша" || words == "эй гоша" || words == "слушай гоша" ? 0 : 1) : words.Length > 0 ? 0 : 1;
                 }
                 catch { return 1; }
             }
@@ -82,6 +83,9 @@ namespace BigButton
                     app.Exit += (sender, e) => GeminiVision.CloseCamera(CancellationToken.None);
                     var window = new MainWindow();
                     if (mode == "--smoke-test") window.ContentRendered += (s, e) => window.RunSmokeTest();
+                    if (mode == "--reliability-test") window.ContentRendered += (s, e) => window.RunReliabilityTests();
+                    if (args.Length == 3 && args[0] == "--gemini-task")
+                        window.ContentRendered += (s, e) => window.RunGeminiTaskTest(args[1], args[2]);
                     if (mode == "--chat-launch-test") window.ContentRendered += async (s, e) =>
                     {
                         bool opened = await window.OpenChat();

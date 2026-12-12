@@ -140,15 +140,20 @@ namespace BigButton
                 if (!wakeArmed || generation != wakeGeneration || closing) return;
                 await portable.StartAsync((words, confidence) => Dispatcher.BeginInvoke(new Action(async () =>
                 {
+                    if (wakeArmed && generation == wakeGeneration && !closing)
+                        GoshaDiagnostics.Write("wake_recognition", new { text = words, confidence = confidence });
                     if (!wakeArmed || generation != wakeGeneration || closing || confidence < .45f) return;
                     string phrase = (words ?? "").Trim().TrimEnd('.', '!', '?', ',').Trim();
                     if (!System.Text.RegularExpressions.Regex.IsMatch(phrase, @"^(?:эй\s+|слушай\s+)?гоша[!,.?]*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return;
+                    GoshaDiagnostics.Write("wake_detected", new { local = true, confidence = confidence });
                     DisarmWakeWord();
                     await OpenChat();
                 })), () => Dispatcher.BeginInvoke(new Action(() =>
                 {
                     if (wakeArmed && generation == wakeGeneration) { DisarmWakeWord(); status.Text = "Микрофон недоступен."; }
                 })));
+                if (wakeArmed && generation == wakeGeneration)
+                    GoshaDiagnostics.Write("wake_armed", new { localMicrophone = true, version = BuildInfo.Identity });
             }
             catch { if (generation == wakeGeneration) { DisarmWakeWord(); status.Text = "Не удалось включить ожидание имени Гоша."; } }
         }
@@ -463,7 +468,7 @@ namespace BigButton
             string phrase = (words ?? "").Trim().TrimEnd('.', '!', '?', ',').Trim();
             if (phrase.Length < 2 || conversation != session) return;
             string command = System.Text.RegularExpressions.Regex.Replace(phrase.ToLowerInvariant(), @"^(?:и|ну|эй)\s+(?=гоша\s)", "");
-            if (command == "гоша стоп" || (!conversationSpeaking && (command == "стоп" || command == "остановись")))
+            if (command == "гоша стоп" || (!conversationSpeaking && !conversationBusy && (command == "стоп" || command == "остановись")))
             {
                 GoshaDiagnostics.Write("cancel_source", new { source = "recognized_stop", speaking = conversationSpeaking, busy = conversationBusy });
                 EndConversation(); StopMcp(); CloseHint(); status.Text = "Разговор остановлен.";
