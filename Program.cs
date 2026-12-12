@@ -20,7 +20,15 @@ namespace BigButton
         public static int Main(string[] args)
         {
             SetProcessDPIAware();
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => GoshaDiagnostics.Write("unhandled_exception", new { error = Convert.ToString(e.ExceptionObject), terminating = e.IsTerminating });
+            TaskScheduler.UnobservedTaskException += (s, e) => GoshaDiagnostics.Write("unobserved_task_exception", new { error = e.Exception.ToString() });
             string mode = args.Length == 1 ? args[0] : "";
+            if (args.Length == 3 && args[0] == "--diagnostics-test") return DiagnosticsTest.Run(args[1], args[2]);
+            if (mode == "--enable-diagnostics")
+            {
+                try { GoshaDiagnostics.SetEnabled(true); return GoshaDiagnostics.Enabled ? 0 : 1; }
+                catch { return 1; }
+            }
             if (args.Length == 5 && args[0] == "--asr-benchmark") return SpeechBenchmark.Run(args[1], args[2], args[3], args[4]);
             if (mode == "--self-test") return SelfTest.Run();
             if (mode == "--preflight-agent") return SelfTest.CheckAgent();
@@ -76,11 +84,12 @@ namespace BigButton
                     app.DispatcherUnhandledException += (sender, e) =>
                     {
                         e.Handled = true;
+                        GoshaDiagnostics.Write("dispatcher_exception", new { error = e.Exception.ToString() });
                         TechnicalLog.Write("dispatcher_failure");
                         app.Shutdown(1);
                     };
                     System.Windows.Forms.Integration.WindowsFormsHost.EnableWindowsFormsInterop();
-                    app.Exit += (sender, e) => GeminiVision.CloseCamera(CancellationToken.None);
+                    app.Exit += (sender, e) => { GoshaDiagnostics.Write("application_exit", new { exitCode = e.ApplicationExitCode }); GeminiVision.CloseCamera(CancellationToken.None); };
                     var window = new MainWindow();
                     if (mode == "--smoke-test") window.ContentRendered += (s, e) => window.RunSmokeTest();
                     if (mode == "--reliability-test") window.ContentRendered += (s, e) => window.RunReliabilityTests();
@@ -94,7 +103,7 @@ namespace BigButton
                     TechnicalLog.Write("started_stage3");
                     return app.Run(window);
                 }
-                catch { TechnicalLog.Write("startup_failure"); return 1; }
+                catch (Exception ex) { GoshaDiagnostics.Write("startup_failure", new { error = ex.ToString() }); return 1; }
                 finally { mutex.ReleaseMutex(); }
             }
         }
@@ -122,6 +131,9 @@ namespace BigButton
             FontFamily = new FontFamily("Segoe UI");
             UseLayoutRounding = true;
             var shell = new DockPanel();
+            var journalNotice = new TextBlock { Text = "История разговоров и действий сохраняется на этом компьютере для обслуживания Гоши.", FontSize = 19, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(18, 8, 18, 8) };
+            DockPanel.SetDock(journalNotice, Dock.Bottom);
+            shell.Children.Add(journalNotice);
             var controls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(12, 8, 12, 4) };
             taskButton = WindowButton("Поручить задачу");
             taskButton.Click += (s, e) => TaskButtonPressed();
@@ -158,6 +170,8 @@ namespace BigButton
             wake.Click += async (s,e) => { if (conversation == null) { DisarmWakeWord(); await OpenChat(); } };
             companion.Children.Add(wake);
             var companionPanel = new StackPanel { Width = 380 };
+            var compactJournalNotice = new TextBlock { FontSize = 13, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(10, 2, 10, 2) };
+            companionPanel.Children.Add(compactJournalNotice);
             var instructions = Label("Большая кнопка", 19);
             instructions.Margin = new Thickness(12, 8, 12, 0);
             companionPanel.Children.Add(instructions);
@@ -176,6 +190,9 @@ namespace BigButton
             Action updateCompanion = () =>
             {
                 if (closing) return;
+                journalNotice.Visibility = GoshaDiagnostics.Enabled ? Visibility.Visible : Visibility.Collapsed;
+                compactJournalNotice.Text = !GoshaDiagnostics.Enabled ? "" : GoshaDiagnostics.LastError == null ?
+                    "История сохраняется на этом компьютере для обслуживания." : "Не удалось записать журнал. Сообщите владельцу.";
                 string state = conversation == null ? (wakeArmed ? "Скажите «Гоша»" : "Нажмите «Гоша»") :
                     conversationSpeaking ? "Я говорю" : conversationBusy ? (conversationActing ? "Выполняю поручение" : "Я думаю — подождите") :
                     status.Text.StartsWith("Готовлю") || status.Text.StartsWith("Распозна") ? "Распознаю — подождите" : "Я слушаю — говорите";
@@ -391,7 +408,7 @@ namespace BigButton
                 catch { diagnostics.IsChecked = GoshaDiagnostics.Enabled; result.Text = "Не удалось сохранить настройку журнала."; }
             };
             panel.Children.Add(diagnostics);
-            panel.Children.Add(new TextBlock { Text = "Журнал хранится локально до 7 дней. Может содержать личные сведения: проверьте его перед отправкой. Включайте только с согласия пользователя.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,5) });
+            panel.Children.Add(new TextBlock { Text = "История хранится только на этом компьютере без ограничения срока и без автоматического удаления. Заполненный файл продолжается в следующем файле. Записи нужны владельцу для обслуживания; Тома должна знать об этом. Автоматической отправки журналов нет.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,5) });
             AddSetting(panel, "Открыть папку диагностических журналов", () =>
             {
                 try { Directory.CreateDirectory(GoshaDiagnostics.Folder); Process.Start(new ProcessStartInfo(GoshaDiagnostics.Folder) { UseShellExecute = true }); }

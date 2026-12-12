@@ -46,6 +46,9 @@ if ($Mode -eq 'Install') {
     $test = Start-Process -FilePath $exe -ArgumentList '--self-test' -WindowStyle Hidden -PassThru
     $test.WaitForExit()
     if ($test.ExitCode -ne 0) { throw "Self-test failed: $($test.ExitCode)" }
+    $logging = Start-Process -FilePath $exe -ArgumentList '--enable-diagnostics' -WindowStyle Hidden -PassThru
+    $logging.WaitForExit()
+    if ($logging.ExitCode -ne 0) { throw 'Cannot persist diagnostic logging setting.' }
     $set = Start-Process -FilePath $exe -ArgumentList '--enable-startup' -WindowStyle Hidden -PassThru
     $set.WaitForExit()
     if ($set.ExitCode -ne 0) { throw 'Autostart update failed.' }

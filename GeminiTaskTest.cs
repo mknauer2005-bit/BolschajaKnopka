@@ -23,13 +23,11 @@ namespace BigButton
                 string answer = await GeminiConverseAsync(new List<Dictionary<string, object>> {
                     new Dictionary<string, object> { { "role", "user" }, { "content", request } }
                 }, conversation.Token);
-                File.WriteAllText(resultPath, answer);
-                if (geminiLastObservedFrame != null)
-                    File.WriteAllBytes(resultPath + ".jpg", Convert.FromBase64String(geminiLastObservedFrame.Base64));
+                GoshaDiagnostics.WriteReport(resultPath, "diagnostic_task_result", new { answer = answer });
                 // Exit zero means an answer was received, not task success.
                 exit = 0;
             }
-            catch (Exception ex) { File.WriteAllText(resultPath, ex.GetType().Name + ": " + ex.Message); }
+            catch (Exception ex) { GoshaDiagnostics.WriteReport(resultPath, "diagnostic_task_error", new { error = ex.GetType().Name + ": " + ex.Message }); }
             finally
             {
                 conversationBusy = false;

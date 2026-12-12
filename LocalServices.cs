@@ -104,15 +104,7 @@ namespace BigButton
         public static string Folder { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BigButtonDemo"); } }
         public static void Write(string eventCode)
         {
-            try
-            {
-                Directory.CreateDirectory(Folder);
-                string path = Path.Combine(Folder, "events.log");
-                if (File.Exists(path) && new FileInfo(path).Length > 128 * 1024) File.WriteAllText(path, "");
-                File.AppendAllText(path, DateTimeOffset.UtcNow.ToString("o") + " " + eventCode + Environment.NewLine);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            GoshaDiagnostics.Write("technical_event", new { code = eventCode });
         }
     }
 

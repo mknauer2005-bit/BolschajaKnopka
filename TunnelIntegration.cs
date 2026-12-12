@@ -15,9 +15,7 @@ namespace BigButton
     sealed partial class MainWindow
     {
         Process ownedTunnel;
-        static readonly string TunnelLogPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "BigButtonDemo", "tunnel-diagnostic.log");
+
 
         // Store only fixed diagnostic categories, never raw client output or credentials.
         static void RecordTunnelDiagnostic(string line)
@@ -33,8 +31,7 @@ namespace BigButton
             else if (lower.Contains("timeout") || lower.Contains("dial") || lower.Contains("connection refused") || lower.Contains("no such host")) category = "NETWORK_ERROR";
             else if (lower.Contains("error") || lower.Contains("failed") || lower.Contains("fatal")) category = "OTHER_CLIENT_ERROR";
             if (category == null) category = "UNCLASSIFIED_OUTPUT";
-            try { File.AppendAllText(TunnelLogPath, DateTime.Now.ToString("s") + " " + category + Environment.NewLine); }
-            catch { }
+            GoshaDiagnostics.Write("tunnel_diagnostic", new { category = category });
         }
         string tunnelFailure = "Причина не определена";
         static readonly string TunnelSettingsPath = Path.Combine(
@@ -128,9 +125,7 @@ namespace BigButton
         bool StartOwnedTunnel(TunnelSettings settings, string token)
         {
             if (ownedTunnel != null) { tunnelFailure = "Клиент уже запущен"; return false; }
-            string nativeLog = Path.Combine(Path.GetDirectoryName(TunnelLogPath), "tunnel-client-native.log");
-            Directory.CreateDirectory(Path.GetDirectoryName(nativeLog));
-            if (File.Exists(nativeLog)) File.Delete(nativeLog);
+
             var start = new ProcessStartInfo(settings.Client) {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardError = true, RedirectStandardOutput = true,
@@ -139,7 +134,7 @@ namespace BigButton
                     " --control-plane.api-key env:BIGBUTTON_TUNNEL_KEY --mcp-server-url http://127.0.0.1:8974/mcp" +
                     " --mcp.oauth-discovery disabled --mcp.extra-headers \"Authorization: env:BIGBUTTON_MCP_HEADER\"" +
                     " --mcp.discovery-extra-headers \"Authorization: env:BIGBUTTON_MCP_HEADER\"" +
-                    " --health.listen-addr 127.0.0.1:8976 --log.http-raw-unsafe=false --log.level warn --log.file \"" + nativeLog + "\""
+                    " --health.listen-addr 127.0.0.1:8976 --log.http-raw-unsafe=false --log.level warn --log.file NUL"
             };
             start.EnvironmentVariables["BIGBUTTON_TUNNEL_KEY"] = settings.Key;
             start.EnvironmentVariables["BIGBUTTON_MCP_HEADER"] = "Bearer " + token;
@@ -147,7 +142,7 @@ namespace BigButton
             {
                 if (System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
                     .Any(endpoint => endpoint.Port == 8976)) { tunnelFailure = "Порт 8976 занят"; return false; }
-                try { File.WriteAllText(TunnelLogPath, "Tunnel startup diagnostics (categories only)" + Environment.NewLine); } catch { }
+                GoshaDiagnostics.Write("tunnel_start", new { categoriesOnly = true });
                 ownedTunnel = new Process { StartInfo = start };
                 ownedTunnel.ErrorDataReceived += (sender, args) => RecordTunnelDiagnostic(args.Data);
                 ownedTunnel.OutputDataReceived += (sender, args) => RecordTunnelDiagnostic(args.Data);
@@ -182,14 +177,7 @@ namespace BigButton
             try { if (!process.HasExited) process.Kill(); process.WaitForExit(2000); if (process.HasExited) process.WaitForExit(); } catch { }
             finally {
                 process.Dispose();
-                try {
-                    string nativeLog = Path.Combine(Path.GetDirectoryName(TunnelLogPath), "tunnel-client-native.log");
-                    if (File.Exists(nativeLog))
-                    {
-                        foreach (string line in File.ReadLines(nativeLog).Take(200)) RecordTunnelDiagnostic(line);
-                        File.Delete(nativeLog);
-                    }
-                } catch { }
+
             }
         }
 

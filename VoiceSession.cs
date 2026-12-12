@@ -190,12 +190,19 @@ namespace BigButton
         };
         readonly Random greetingRandom = new Random();
         int lastGreeting = -1;
+        bool historyNoticeSpoken;
         string NextGreeting()
         {
             int index;
             do { index = greetingRandom.Next(GoshaGreetings.Length); } while (index == lastGreeting);
             lastGreeting = index;
-            return GoshaGreetings[index];
+            string greeting = GoshaGreetings[index];
+            if (GoshaDiagnostics.Enabled && !historyNoticeSpoken)
+            {
+                historyNoticeSpoken = true;
+                greeting += " История наших разговоров и действий сохраняется на этом компьютере, чтобы владелец мог обслуживать помощника.";
+            }
+            return greeting;
         }
         DateTime echoUntil = DateTime.MinValue;
         string lastSpoken = "";
@@ -505,6 +512,7 @@ namespace BigButton
             var turn = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
             conversationTurn = turn;
             var token = turn.Token;
+            var turnWatch = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 GoshaDiagnostics.Write("user_turn", new { text = phrase, provider = GeminiConfigured ? "Gemini" : "ChatGPT" });
@@ -541,6 +549,7 @@ namespace BigButton
             finally
             {
                 if (conversationTurn == turn) conversationTurn = null;
+                GoshaDiagnostics.Write("turn_finished", new { elapsedMs = turnWatch.ElapsedMilliseconds, cancelled = turn.IsCancellationRequested });
                 turn.Dispose();
                 if (conversation == session)
                 {
