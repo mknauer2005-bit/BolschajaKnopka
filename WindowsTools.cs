@@ -66,6 +66,62 @@ namespace BigButton
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr handle, out uint pid);
 
+        [DllImport("user32.dll")] static extern bool IsWindow(IntPtr handle);
+        [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr handle);
+        [DllImport("user32.dll", SetLastError = true)] static extern bool PostMessage(IntPtr handle, uint message, IntPtr wparam, IntPtr lparam);
+
+        // These tools operate on a freshly enumerated, exact user window.
+        // Closing uses the normal Windows close request, never process termination.
+        internal static object WindowActionSpec()
+        {
+            return Spec("windows_window_action", "Act on an exact window ID returned by windows_windows: activate, minimize, maximize, restore, or close. Only close when explicitly requested by the user. Never discard unsaved changes; leave any confirmation dialog to the user. Check the returned actual state.", "window", "string", "action", "string");
+        }
+
+        internal ToolResult WindowAction(Dictionary<string, object> args, CancellationToken token)
+        {
+            string id = Read(args, "window"), action = Read(args, "action");
+            WindowRef window;
+            if (args.Count != 2 || !windows.TryGetValue(id, out window) || !SameWindow(window))
+                return Bad("Получите актуальный список окон и выберите нужное окно.");
+            if (!new[] { "activate", "minimize", "maximize", "restore", "close" }.Contains(action))
+                return Bad("Неизвестное действие с окном.");
+            var root = AutomationElement.FromHandle(window.Handle);
+            if (Sensitive.IsMatch(root.Current.Name ?? "") ||
+                root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsPasswordProperty, true)) != null)
+                return Bad("Это окно содержит признаки защищённого интерфейса.");
+            token.ThrowIfCancellationRequested();
+            if (!SameWindow(window)) return Bad("Окно изменилось.");
+            elements.Clear();
+            approved = null;
+            bool requested;
+            if (action == "close")
+                requested = PostMessage(window.Handle, 0x0010, IntPtr.Zero, IntPtr.Zero);
+            else if (action == "activate")
+            {
+                if (IsIconic(window.Handle)) ShowWindowAsync(window.Handle, 9);
+                requested = SetForegroundWindow(window.Handle);
+            }
+            else requested = ShowWindowAsync(window.Handle, action == "minimize" ? 6 : action == "maximize" ? 3 : 9);
+            bool verified = false;
+            for (int i = 0; i < 30; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                uint pid;
+                bool exists = IsWindow(window.Handle) && GetWindowThreadProcessId(window.Handle, out pid) != 0 && pid == window.ProcessId;
+                if (action == "close") verified = !exists;
+                else if (exists)
+                    verified = action == "activate" ? GetForegroundWindow() == window.Handle && !IsIconic(window.Handle) :
+                        action == "minimize" ? IsIconic(window.Handle) :
+                        action == "maximize" ? IsZoomed(window.Handle) :
+                        !IsIconic(window.Handle) && !IsZoomed(window.Handle);
+                if (verified || !exists) break;
+                Thread.Sleep(100);
+            }
+            if (verified && action == "close") windows.Remove(id);
+            return new ToolResult(verified, new { requested = requested, verified = verified, action = action,
+                application = window.App, reason = verified ? "" : "Windows не подтвердила нужное состояние. Возможно, открыто окно подтверждения. Не закрывайте его принудительно." });
+        }
+
         public static object[] Specs()
         {
             return new[] {
@@ -167,7 +223,7 @@ namespace BigButton
                 return true;
             }, IntPtr.Zero);
             return Good(windows.Select(entry => new { window = entry.Key, application = entry.Value.App,
-                foreground = GetForegroundWindow() == entry.Value.Handle }).ToArray());
+                foreground = GetForegroundWindow() == entry.Value.Handle, minimized = IsIconic(entry.Value.Handle), maximized = IsZoomed(entry.Value.Handle) }).ToArray());
         }
 
         internal ToolResult InspectActive(CancellationToken token)
