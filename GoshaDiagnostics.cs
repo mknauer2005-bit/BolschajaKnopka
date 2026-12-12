@@ -36,10 +36,18 @@ namespace BigButton
                 {
                     if (!Enabled) return;
                     Directory.CreateDirectory(Folder);
-                    var path = Path.Combine(Folder, "Gosha-" + DateTime.Now.ToString("yyyy-MM-dd") + ".jsonl");
-                    foreach (var old in Directory.GetFiles(Folder, "Gosha-*.jsonl"))
-                        if (File.GetLastWriteTimeUtc(old) < DateTime.UtcNow.AddDays(-7)) File.Delete(old);
-                    if (File.Exists(path) && new FileInfo(path).Length >= 8 * 1024 * 1024) return;
+                    // Keep opt-in diagnostic history for remote maintenance. Never
+                    // overwrite an existing journal or stop at the daily size threshold.
+                    // Archive files remain local; the owner can remove them manually.
+                    string day = "Gosha-" + DateTime.Now.ToString("yyyy-MM-dd");
+                    string path = Path.Combine(Folder, day + ".jsonl");
+                    const long segmentLimit = 8L * 1024 * 1024;
+                    int segment = 1;
+                    while (File.Exists(path) && new FileInfo(path).Length >= segmentLimit)
+                    {
+                        segment++;
+                        path = Path.Combine(Folder, day + "-" + segment.ToString("D3") + ".jsonl");
+                    }
                     var json = new JavaScriptSerializer();
                     string safe = Clean(json.Serialize(data));
                     File.AppendAllText(path, json.Serialize(new { time = DateTimeOffset.Now.ToString("o"), kind = kind, data = safe }) + Environment.NewLine, new UTF8Encoding(false));
