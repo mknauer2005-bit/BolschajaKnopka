@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -35,7 +35,7 @@ namespace BigButton
         }
         static readonly string[] GeminiDesktopNames = {
             "windows_read_volume", "windows_set_volume", "windows_file_info", "windows_open_path", "windows_windows", "windows_inspect", "windows_window_action",
-            "windows_invoke", "windows_set_text", "windows_scroll", "windows_hint",
+            "windows_invoke", "windows_set_text", "windows_read_text", "windows_scroll", "windows_hint",
             "windows_apps", "windows_launch", "windows_open_https"
         };
 
@@ -63,7 +63,7 @@ namespace BigButton
                     VisualSpec("desktop_move", "Move the physical mouse pointer to a point on the fresh screenshot, without clicking."),
                     new { name = "desktop_scroll", description = "Move to the visible point and scroll the physical mouse wheel. Negative steps scroll down or left, positive scroll up or right. Use horizontal=true for the horizontal wheel. Capture a fresh screenshot afterwards.", parametersJsonSchema = new { type = "object", properties = new {
                         frame = new { type = "string" }, x = new { type = "integer", minimum = 0, maximum = 1000 }, y = new { type = "integer", minimum = 0, maximum = 1000 }, steps = new { type = "integer", minimum = -3, maximum = 3 }, horizontal = new { type = "boolean" } }, required = new[] { "frame", "x", "y", "steps" } } },
-                    new { name = "desktop_key", description = "Press an ordinary key or chord in the active window. Supports letters A–Z, digits, F1–F12 subject to window context, TAB, ESC, BACKSPACE, INSERT, arrows, HOME, END, PAGEUP, PAGEDOWN, SPACE and ENTER. Combine CTRL and SHIFT for editing or tab navigation. Use ALT+TAB for switching applications, ALT+LEFT/RIGHT for browser history, CTRL+W or CTRL+F4 to close a requested tab or document, ALT+F4 for an ordinary window. Prefer windows_window_action for whole windows. Stop at unsaved-document prompts and ask the user what to do. Verify afterwards. Never use keys for protected or destructive operations.", parametersJsonSchema = new { type = "object", properties = new {
+                    new { name = "desktop_key", description = "Press an ordinary key or chord in the active window. Supports CTRL/CONTROL, SHIFT, ALT modifiers and ordinary Windows navigation chords WIN+D/E/M/TAB/arrows/HOME. ALT+letter opens an ordinary application menu. DELETE is available only in an editable text field, never to delete files. Protected security/terminal/developer-console shortcuts are unavailable. Supports letters A–Z, digits, NUMPAD0–9, F1–F24 subject to window context, media/volume keys, TAB, ESC, BACKSPACE, INSERT, arrows, HOME, END, PAGEUP, PAGEDOWN, SPACE and ENTER. Combine CTRL and SHIFT for editing or tab navigation. Use ALT+TAB for switching applications, ALT+LEFT/RIGHT for browser history, CTRL+W or CTRL+F4 to close a requested tab or document, ALT+F4 for an ordinary window. Prefer windows_window_action for whole windows. Stop at unsaved-document prompts and ask the user what to do. Verify afterwards. Never use keys for protected or destructive operations.", parametersJsonSchema = new { type = "object", properties = new {
                         frame = new { type = "string" }, key = new { type = "string" } }, required = new[] { "frame", "key" } } },
                     new { name = "desktop_type", description = "Enter public, nonconfidential text into the currently focused editable field, without submitting. Requires fresh screenshot.", parametersJsonSchema = new { type = "object", properties = new {
                         frame = new { type = "string" }, text = new { type = "string" } }, required = new[] { "frame", "text" } } }
@@ -120,7 +120,7 @@ namespace BigButton
                 return new ToolResult(true, new { confirmed = geminiOutcomeConfirmed });
             }
             geminiOutcomeConfirmed = false;
-            if (!new[] { "windows_read_volume", "windows_file_info", "windows_windows", "windows_apps", "windows_inspect" }.Contains(name))
+            if (!new[] { "windows_read_volume", "windows_read_text", "windows_file_info", "windows_windows", "windows_apps", "windows_inspect" }.Contains(name))
             {
                 geminiStateObservation = null;
                 geminiStateStillCurrent = null;
@@ -217,6 +217,7 @@ namespace BigButton
                     return opened;
                 }
                 var result = geminiDesktop.Execute(name, args, token);
+                if (name == "windows_read_text") return StateObservation(result, geminiDesktop.LastTextVerification);
                 if (result.Success && (name == "windows_read_volume" || name == "windows_set_volume"))
                 {
                     int observedVolume = Audio.Change(0);

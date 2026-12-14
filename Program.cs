@@ -23,6 +23,9 @@ namespace BigButton
             AppDomain.CurrentDomain.UnhandledException += (s, e) => GoshaDiagnostics.Write("unhandled_exception", new { error = Convert.ToString(e.ExceptionObject), terminating = e.IsTerminating });
             TaskScheduler.UnobservedTaskException += (s, e) => GoshaDiagnostics.Write("unobserved_task_exception", new { error = e.Exception.ToString() });
             string mode = args.Length == 1 ? args[0] : "";
+            if (mode == "--exit-for-maintenance") return LifecycleSettings.RequestOwnerExit();
+            if (mode == "--startup" && (LifecycleSettings.Paused || !StartupSettings.IsEnabled())) return 0;
+            if (args.Length == 0) LifecycleSettings.Resume();
             if (args.Length == 3 && args[0] == "--diagnostics-test") return DiagnosticsTest.Run(args[1], args[2]);
             if (mode == "--enable-diagnostics")
             {
@@ -76,7 +79,7 @@ namespace BigButton
             }
             using (var mutex = new Mutex(false, @"Local\BigButtonDemoWindow"))
             {
-                try { if (!mutex.WaitOne(0)) return 0; }
+                try { if (!mutex.WaitOne(0)) { if (args.Length == 0) LifecycleSettings.ShowRunning(); else if (mode == "--startup") LifecycleSettings.RecoverRunning(); return 0; } }
                 catch (AbandonedMutexException) { }
                 try
                 {
@@ -91,8 +94,10 @@ namespace BigButton
                     System.Windows.Forms.Integration.WindowsFormsHost.EnableWindowsFormsInterop();
                     app.Exit += (sender, e) => { GoshaDiagnostics.Write("application_exit", new { exitCode = e.ApplicationExitCode }); GeminiVision.CloseCamera(CancellationToken.None); };
                     var window = new MainWindow();
+                    app.SessionEnding += (s, e) => window.PrepareForSessionEnd();
                     if (mode == "--smoke-test") window.ContentRendered += (s, e) => window.RunSmokeTest();
                     if (mode == "--reliability-test") window.ContentRendered += (s, e) => window.RunReliabilityTests();
+                    if (mode == "--lifecycle-test") window.ContentRendered += (s, e) => window.RunLifecycleTest();
                     if (args.Length == 3 && args[0] == "--gemini-task")
                         window.ContentRendered += (s, e) => window.RunGeminiTaskTest(args[1], args[2]);
                     if (mode == "--chat-launch-test") window.ContentRendered += async (s, e) =>
@@ -198,7 +203,7 @@ namespace BigButton
                     status.Text.StartsWith("Готовлю") || status.Text.StartsWith("Распозна") ? "Распознаю — подождите" : "Я слушаю — говорите";
                 instructions.Text = state;
                 instructions.Foreground = conversation != null && !conversationBusy && !conversationSpeaking ? Brushes.DarkGreen : Ink;
-                bool away = WindowState == WindowState.Minimized || (!IsActive && (conversation != null || wakeArmed));
+                bool away = !hiddenForToma && (WindowState == WindowState.Minimized || (!IsActive && (conversation != null || wakeArmed)));
                 if (away && !floating.IsVisible)
                 {
                     Rect work = SystemParameters.WorkArea;
@@ -215,7 +220,8 @@ namespace BigButton
             Loaded += (s,e) => companionTimer.Start();
             Closed += (s,e) => companionTimer.Stop();
             AutomationProperties.SetName(big, "Включить или остановить защищённое подключение");
-            Loaded += async (s, e) => { big.Focus(); if (Environment.GetCommandLineArgs().Length == 1) await ArmWakeWord(); };
+            Loaded += async (s, e) => { big.Focus(); if (NormalLaunch) await ArmWakeWord(); };
+            InitializeLifecycle();
             PreviewKeyDown += (s, e) =>
             {
                 if (e.Key == Key.F12 && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
@@ -324,6 +330,9 @@ namespace BigButton
         void RestoreMain()
         {
             if (closing) return;
+            hiddenForToma = false;
+            ShowInTaskbar = true;
+            if (!IsVisible) Show();
             floating.Hide();
             WindowState = WindowState.Maximized;
             Topmost = true;
@@ -408,6 +417,7 @@ namespace BigButton
                 catch { diagnostics.IsChecked = GoshaDiagnostics.Enabled; result.Text = "Не удалось сохранить настройку журнала."; }
             };
             panel.Children.Add(diagnostics);
+            AddSetting(panel, "Полностью завершить Гошу для обслуживания", () => { dialog.Close(); ExitForOwner(true); });
             panel.Children.Add(new TextBlock { Text = "История хранится только на этом компьютере без ограничения срока и без автоматического удаления. Заполненный файл продолжается в следующем файле. Записи нужны владельцу для обслуживания; Тома должна знать об этом. Автоматической отправки журналов нет.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,5) });
             AddSetting(panel, "Открыть папку диагностических журналов", () =>
             {

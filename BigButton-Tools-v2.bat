@@ -118,7 +118,11 @@ function Stop-BigButton {
             continue
         }
         if ($p.ProcessName -eq 'BigButton') {
-            if ($p.CloseMainWindow() -and $p.WaitForExit(3000)) { continue }
+            $stopper = Start-Process -FilePath $path -ArgumentList '--exit-for-maintenance' -WindowStyle Hidden -PassThru
+            $stopper.WaitForExit()
+            if ($p.WaitForExit(5000)) { continue }
+            if ($p.CloseMainWindow() -and $p.WaitForExit(5000)) { continue }
+            throw 'Gosha did not exit for maintenance; no forced termination.'
         }
         if (!$p.HasExited) { Stop-Process -Id $p.Id -ErrorAction Stop; if (!$p.WaitForExit(5000)) { throw 'Process did not stop.' } }
     }

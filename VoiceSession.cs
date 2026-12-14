@@ -147,6 +147,7 @@ namespace BigButton
                     if (!System.Text.RegularExpressions.Regex.IsMatch(phrase, @"^(?:эй\s+|слушай\s+)?гоша[!,.?]*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return;
                     GoshaDiagnostics.Write("wake_detected", new { local = true, confidence = confidence });
                     DisarmWakeWord();
+                    if (hiddenForToma) RestoreMain();
                     await OpenChat();
                 })), () => Dispatcher.BeginInvoke(new Action(() =>
                 {

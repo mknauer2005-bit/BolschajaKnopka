@@ -40,7 +40,7 @@ try {
         Version=(Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
         VersionMatches=((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -eq $baseline.ExpectedVersion)
         ExpectedVersion=$baseline.ExpectedVersion
-        StartupMatches=($startup -eq ('"' + $exe + '"')); WakeArmed=$armed
+        StartupMatches=($startup -eq ('"' + $exe + '" --startup')); WakeArmed=$armed
         AnyDeskServiceRunning=($anydesk -and $anydesk.Status -eq 'Running')
         AnyDeskAutomatic=($anydesk -and $anydesk.StartType -eq 'Automatic')
         AnyDeskRemoteConnectionTested=$false

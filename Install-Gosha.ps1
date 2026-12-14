@@ -52,6 +52,26 @@ if ($Mode -eq 'Install') {
     $set = Start-Process -FilePath $exe -ArgumentList '--enable-startup' -WindowStyle Hidden -PassThru
     $set.WaitForExit()
     if ($set.ExitCode -ne 0) { throw 'Autostart update failed.' }
+    $taskName = 'GoshaRestoreOnResume'
+    $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    if ($existing -and @($existing.Actions | Where-Object { $_.Execute -ne $exe }).Count) { throw 'Recovery task name is used by another executable.' }
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $exeXml = [Security.SecurityElement]::Escape($exe)
+    $dirXml = [Security.SecurityElement]::Escape((Split-Path $exe))
+    $xml = @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Gosha: restore current user assistant after wake or unlock; respects owner maintenance pause.</Description></RegistrationInfo>
+  <Triggers>
+    <EventTrigger><Enabled>true</Enabled><Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="System"&gt;&lt;Select Path="System"&gt;*[System[Provider[@Name='Microsoft-Windows-Power-Troubleshooter'] and EventID=1]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription><Delay>PT3S</Delay></EventTrigger>
+    <SessionStateChangeTrigger><Enabled>true</Enabled><UserId>$sid</UserId><Delay>PT3S</Delay><StateChange>SessionUnlock</StateChange></SessionStateChangeTrigger>
+  </Triggers>
+  <Principals><Principal id="User"><UserId>$sid</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>false</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><Enabled>true</Enabled><Hidden>true</Hidden><WakeToRun>false</WakeToRun><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>
+  <Actions Context="User"><Exec><Command>$exeXml</Command><Arguments>--startup</Arguments><WorkingDirectory>$dirXml</WorkingDirectory></Exec></Actions>
+</Task>
+"@
+    Register-ScheduledTask -TaskName $taskName -Xml $xml -Force | Out-Null
 }
 $runPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $command = (Get-ItemProperty -LiteralPath $runPath -Name BigButtonDemo -ErrorAction SilentlyContinue).BigButtonDemo
@@ -60,10 +80,11 @@ $approved = (Get-ItemProperty -LiteralPath $approvedPath -Name BigButtonDemo -Er
 $report = [ordered]@{
     Computer=$env:COMPUTERNAME; Executable=$exe; Exists=(Test-Path -LiteralPath $exe)
     StartupPath=($runPath + '\BigButtonDemo'); StartupCommand=$command
-    StartupMatches=($command -eq ('"' + $exe + '"'))
+    StartupMatches=($command -eq ('"' + $exe + '" --startup'))
     StartupDisabled=($approved -and $approved[0] -eq 3)
     Entries=@($entries.ToArray())
     AnyDesk=@(Get-Service -Name AnyDesk -ErrorAction SilentlyContinue | Select-Object Name,Status,StartType)
+    ResumeTask=@(Get-ScheduledTask -TaskName GoshaRestoreOnResume -ErrorAction SilentlyContinue | Select-Object TaskName,State)
     BootTime=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime
 }
 $report | ConvertTo-Json -Depth 6

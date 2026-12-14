@@ -27,7 +27,7 @@ namespace BigButton
             using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
             {
                 if (enabled)
-                    key.SetValue(ValueName, "\"" + System.Reflection.Assembly.GetExecutingAssembly().Location + "\"");
+                    key.SetValue(ValueName, "\"" + System.Reflection.Assembly.GetExecutingAssembly().Location + "\" --startup");
                 else key.DeleteValue(ValueName, false);
             }
         }
@@ -39,7 +39,8 @@ namespace BigButton
             {
                 string expected = "\"" + System.Reflection.Assembly.GetExecutingAssembly().Location + "\"";
                 var state = approved == null ? null : approved.GetValue(ValueName) as byte[];
-                return key != null && String.Equals(Convert.ToString(key.GetValue(ValueName)), expected, StringComparison.OrdinalIgnoreCase) &&
+                string actual = key == null ? null : Convert.ToString(key.GetValue(ValueName));
+                return key != null && (String.Equals(actual, expected, StringComparison.OrdinalIgnoreCase) || String.Equals(actual, expected + " --startup", StringComparison.OrdinalIgnoreCase)) &&
                     (state == null || state.Length == 0 || state[0] != 3);
             }
         }

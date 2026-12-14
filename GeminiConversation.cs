@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+﻿using System.Text.RegularExpressions;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -243,7 +243,7 @@ namespace BigButton
                                     GeminiVision.Frame frame = null;
                                     string signature = name + ":" + (args == null ? "" : serializer.Serialize(args.Where(p => p.Key != "frame").OrderBy(p => p.Key).ToDictionary(p => p.Key, p => p.Value)));
                                     int previousAttempts;
-                                    bool repeated = !new[] { "desktop_look", "desktop_confirm_result", "windows_read_volume", "windows_file_info", "windows_windows", "windows_apps", "windows_inspect" }.Contains(name) && attempted.TryGetValue(signature, out previousAttempts) && previousAttempts >= 2;
+                                    bool repeated = !new[] { "desktop_look", "desktop_confirm_result", "windows_read_volume", "windows_read_text", "windows_file_info", "windows_windows", "windows_apps", "windows_inspect" }.Contains(name) && attempted.TryGetValue(signature, out previousAttempts) && previousAttempts >= 2;
                                     if (blocked || pointed || args == null || (needsObservation && name != "desktop_look" && name != "desktop_confirm_result" && name != "windows_windows" && name != "windows_window_action"))
                                         result = new ToolResult(false, new { reason = "Предыдущее действие не подтверждено." });
                                     else if (repeated)
@@ -317,7 +317,11 @@ namespace BigButton
                                     var reply = new Dictionary<string, object> {
                                         {"name", name}, {"response", new { success = result.Success, data = result.Data }}
                                     };
-                                    if (needsObservation && result.Success)
+                                    // A network backoff can make the model's frame stale.
+                                    // Supply a new observation after rejected visual input,
+                                    // without retrying its click or key automatically.
+                                    bool refreshRejectedInput = !result.Success && new[] { "desktop_click", "desktop_double_click", "desktop_right_click", "desktop_drag", "desktop_key", "desktop_type", "desktop_scroll", "desktop_move" }.Contains(name);
+                                    if ((needsObservation && result.Success) || refreshRejectedInput)
                                     {
                                         var observationWatch = System.Diagnostics.Stopwatch.StartNew();
                                         await Task.Delay(350, ct);
@@ -332,7 +336,8 @@ namespace BigButton
                                         }
                                         catch (OperationCanceledException) { throw; }
                                         catch (Exception ex) { GoshaDiagnostics.Write("automatic_observation_error", new { type = ex.GetType().Name }); }
-                                        GoshaDiagnostics.Write("automatic_observation", new { elapsedMs = observationWatch.ElapsedMilliseconds, captured = frame != null });
+                                        GoshaDiagnostics.Write("automatic_observation", new { elapsedMs = observationWatch.ElapsedMilliseconds, captured = frame != null,
+                                            application = frame == null ? null : frame.Application, width = frame == null ? 0 : frame.Width, height = frame == null ? 0 : frame.Height });
                                     }
                                     if (frame != null)
                                     {
@@ -346,16 +351,32 @@ namespace BigButton
                                                 var wrapper = oldPart as Dictionary<string, object>;
                                                 object oldReply;
                                                 if (wrapper != null && wrapper.TryGetValue("functionResponse", out oldReply))
-                                                    ((Dictionary<string, object>)oldReply).Remove("parts");
+                                                {
+                                                    var oldResponse = (Dictionary<string, object>)oldReply;
+                                                    oldResponse.Remove("parts");
+                                                    object oldBody;
+                                                    if (oldResponse.TryGetValue("response", out oldBody) && oldBody is Dictionary<string, object>)
+                                                        ((Dictionary<string, object>)oldBody).Remove("image_ref");
+                                                }
                                                 else
                                                 {
                                                     var responseProperty = oldPart.GetType().GetProperty("functionResponse");
                                                     var responseDictionary = responseProperty == null ? null : responseProperty.GetValue(oldPart, null) as Dictionary<string, object>;
-                                                    if (responseDictionary != null) responseDictionary.Remove("parts");
+                                                    if (responseDictionary != null)
+                                                    {
+                                                        responseDictionary.Remove("parts");
+                                                        object oldBody;
+                                                        if (responseDictionary.TryGetValue("response", out oldBody) && oldBody is Dictionary<string, object>)
+                                                            ((Dictionary<string, object>)oldBody).Remove("image_ref");
+                                                    }
                                                 }
                                             }
                                         }
-                                        reply["parts"] = new[] { new { inlineData = new { mimeType = "image/jpeg", data = frame.Base64 } } };
+                                        string imageName = "screen-" + frame.Id + ".jpg";
+                                        var responseBody = serializer.Deserialize<Dictionary<string, object>>(serializer.Serialize(reply["response"]));
+                                        responseBody["image_ref"] = new Dictionary<string, object> { { "$ref", imageName } };
+                                        reply["response"] = responseBody;
+                                        reply["parts"] = new[] { new { inlineData = new { displayName = imageName, mimeType = "image/jpeg", data = frame.Base64 } } };
                                         GoshaDiagnostics.Write("vision_upload", new { destination = "generativelanguage.googleapis.com", width = frame.Width, height = frame.Height, base64Length = frame.Base64.Length });
                                     }
                                     object id;

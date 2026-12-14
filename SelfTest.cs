@@ -96,6 +96,8 @@ namespace BigButton
                         await System.Threading.Tasks.Task.Delay(160);
                     }
                     if (notepad.MainWindowHandle == IntPtr.Zero) throw new InvalidOperationException("Notepad window did not appear.");
+                    await System.Threading.Tasks.Task.Delay(700);
+                    notepad.Refresh();
                     var root = System.Windows.Automation.AutomationElement.FromHandle(notepad.MainWindowHandle);
                     log.Add("Real Notepad opened: " + (root.Current.NativeWindowHandle != 0));
                     System.Windows.Window overlay = null;
@@ -110,7 +112,7 @@ namespace BigButton
                     foreach (string action in new[] { "activate", "minimize", "maximize", "restore", "activate" })
                     {
                         var changed = tools.WindowAction(new Dictionary<string, object> { { "window", note["window"] }, { "action", action } }, CancellationToken.None);
-                        log.Add("Windows state verified " + action + ": " + changed.Success);
+                        log.Add("Windows state verified " + action + ": " + changed.Success + " " + serializer.Serialize(changed.Data));
                         if (!changed.Success) throw new InvalidOperationException("Windows did not verify " + action);
                     }
                     var inspection = tools.Execute("windows_inspect", new Dictionary<string, object> { { "window", note["window"] } }, CancellationToken.None);
@@ -126,7 +128,7 @@ namespace BigButton
                     log.Add("Real desktop crop and arrow visible: " + displayed);
                     if (displayed && GeminiVision.Enabled)
                     {
-                        var frame = GeminiVision.Capture(CancellationToken.None, IntPtr.Zero);
+                        var frame = await CaptureStableTestWindow(notepad.Id);
                         var menuElement = root.FindFirst(System.Windows.Automation.TreeScope.Descendants,
                             new System.Windows.Automation.AndCondition(
                                 new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.MenuItem),
@@ -140,7 +142,7 @@ namespace BigButton
                         if (!clicked.Success) throw new InvalidOperationException("Hint intercepted physical click");
                         await System.Threading.Tasks.Task.Delay(160);
                         if (overlay != null && overlay.IsVisible) overlay.Close();
-                        frame = GeminiVision.Capture(CancellationToken.None, IntPtr.Zero);
+                        frame = await CaptureStableTestWindow(notepad.Id);
                         var popup = System.Windows.Automation.AutomationElement.RootElement.FindFirst(System.Windows.Automation.TreeScope.Children,
                             new System.Windows.Automation.AndCondition(
                                 new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ProcessIdProperty, notepad.Id),
@@ -148,10 +150,11 @@ namespace BigButton
                         if (popup == null) popup = root.FindFirst(System.Windows.Automation.TreeScope.Descendants,
                             new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.Menu));
                         if (popup == null) throw new InvalidOperationException("Native popup menu did not open");
-                        var item = popup.FindFirst(System.Windows.Automation.TreeScope.Descendants,
+                        var popupItems = popup.FindAll(System.Windows.Automation.TreeScope.Descendants,
                             new System.Windows.Automation.AndCondition(
                                 new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.MenuItem),
                                 new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.IsEnabledProperty, true)));
+                        var item = popupItems.Cast<System.Windows.Automation.AutomationElement>().LastOrDefault();
                         if (item == null) throw new InvalidOperationException("Native popup has no enabled item");
                         // Help menu of our own empty test window; opening help is reversible.
                         rect = item.Current.BoundingRectangle;
@@ -160,20 +163,33 @@ namespace BigButton
                         clicked = GeminiVision.Click(frame, x, y, CancellationToken.None, 1, false);
                         log.Add("Physical click in owned native popup: " + clicked.Success);
                         if (!clicked.Success) throw new InvalidOperationException("Native menu click rejected");
-                        frame = GeminiVision.Capture(CancellationToken.None, IntPtr.Zero);
+                        frame = await CaptureStableTestWindow(notepad.Id);
                         GeminiVision.PressKey(frame, "ESC", CancellationToken.None);
+                        tools.WindowAction(new Dictionary<string, object> { { "window", note["window"] }, { "action", "activate" } }, CancellationToken.None);
+                        frame = await CaptureStableTestWindow(notepad.Id);
+                        if (GeminiVision.PressKey(frame, "WIN+R", CancellationToken.None).Success ||
+                            GeminiVision.PressKey(frame, "CTRL+SHIFT+ESCAPE", CancellationToken.None).Success)
+                            throw new InvalidOperationException("Protected shortcut accepted");
+                        if (!GeminiVision.PressKey(frame, "ALT+F", CancellationToken.None).Success)
+                            throw new InvalidOperationException("Ordinary menu shortcut rejected");
+                        await System.Threading.Tasks.Task.Delay(100);
+                        frame = await CaptureStableTestWindow(notepad.Id);
+                        GeminiVision.PressKey(frame, "ESC", CancellationToken.None);
+                        log.Add("Ordinary ALT menu keyboard input accepted; Run/security shortcuts rejected");
                     }
                     if (overlay != null && overlay.IsVisible) overlay.Close();
-                    var menu = controls.OfType<Dictionary<string, object>>().FirstOrDefault(control =>
-                    {
-                        string label = Convert.ToString(control["label"]);
-                        return label == "Help" || label == "Справка";
-                    });
-                    if (menu != null)
-                    {
-                        var invoked = tools.Execute("windows_invoke", new Dictionary<string, object> { { "control", menu["control"] } }, CancellationToken.None);
-                        log.Add("Notepad Help menu action accepted: " + invoked.Success);
-                    }
+                    var refreshed = tools.Execute("windows_inspect", new Dictionary<string, object> { { "window", note["window"] } }, CancellationToken.None);
+                    if (!refreshed.Success) throw new InvalidOperationException("Reinspection after keyboard input failed");
+                    var currentControls = (object[])serializer.DeserializeObject(serializer.Serialize(refreshed.Data));
+                    var menu = currentControls.OfType<Dictionary<string, object>>().FirstOrDefault(control =>
+                        Convert.ToString(control["label"]) == "Help" || Convert.ToString(control["label"]) == "Справка");
+                    if (menu == null) throw new InvalidOperationException("Fresh Help menu ID not found");
+                    var invoked = tools.Execute("windows_invoke", new Dictionary<string, object> { { "control", menu["control"] } }, CancellationToken.None);
+                    log.Add("Fresh Notepad Help menu action accepted: " + invoked.Success);
+                    if (!invoked.Success) throw new InvalidOperationException("Fresh menu invocation failed");
+                    var closed = tools.WindowAction(new Dictionary<string, object> { { "window", note["window"] }, { "action", "close" } }, CancellationToken.None);
+                    log.Add("Own empty test window close verified: " + closed.Success);
+                    if (!closed.Success) throw new InvalidOperationException("Normal close was not verified");
                     app.Shutdown(displayed ? 0 : 1);
                 }
                 catch (Exception ex) { log.Add(ex.GetType().Name + ": " + ex.Message); app.Shutdown(1); }
@@ -188,6 +204,21 @@ namespace BigButton
                 }
             }));
             return app.Run();
+        }
+
+        static async System.Threading.Tasks.Task<GeminiVision.Frame> CaptureStableTestWindow(int processId)
+        {
+            for (int attempt = 0; attempt < 6; attempt++)
+            {
+                await System.Threading.Tasks.Task.Delay(160);
+                try
+                {
+                    var frame = GeminiVision.Capture(CancellationToken.None, IntPtr.Zero);
+                    if (frame.ProcessId == (uint)processId) return frame;
+                }
+                catch (InvalidOperationException) { }
+            }
+            throw new InvalidOperationException("Test window did not settle after its transition");
         }
 
         internal static int CheckAgent()

@@ -42,6 +42,7 @@ namespace BigButton
             if (text.Length >= 128 && Regex.IsMatch(text, @"^[A-Za-z0-9+/\r\n]+={0,2}$")) return "[BINARY OMITTED]";
             return text;
         }
+        internal static bool ContainsProtectedText(string text) { return !String.Equals(text, Clean(text), StringComparison.Ordinal); }
 
         static object Sanitize(object value)
         {

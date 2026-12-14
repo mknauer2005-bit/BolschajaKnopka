@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -205,7 +206,9 @@ namespace BigButton
         static readonly System.Collections.Generic.Dictionary<string,byte> Keys =
             new System.Collections.Generic.Dictionary<string,byte>(StringComparer.OrdinalIgnoreCase) {
                 {"TAB",9},{"ESC",27},{"LEFT",37},{"UP",38},{"RIGHT",39},{"DOWN",40},
-                {"HOME",36},{"END",35},{"PAGEUP",33},{"PAGEDOWN",34},{"BACKSPACE",8},{"INSERT",45},{"SPACE",32},{"ENTER",13},{"RETURN",13}
+                {"HOME",36},{"END",35},{"PAGEUP",33},{"PAGEDOWN",34},{"BACKSPACE",8},{"INSERT",45},{"DELETE",46},{"DEL",46},{"SPACE",32},{"ENTER",13},{"RETURN",13},{"ESCAPE",27},
+                {"CAPSLOCK",20},{"NUMLOCK",144},{"SCROLLLOCK",145},{"ADD",107},{"SUBTRACT",109},{"MULTIPLY",106},{"DIVIDE",111},{"DECIMAL",110},
+                {"VOLUME_MUTE",173},{"VOLUME_DOWN",174},{"VOLUME_UP",175},{"MEDIA_NEXT",176},{"MEDIA_PREVIOUS",177},{"MEDIA_STOP",178},{"MEDIA_PLAY_PAUSE",179}
             };
 
         internal static ToolResult PressKey(Frame frame, string key, CancellationToken token)
@@ -218,25 +221,32 @@ namespace BigButton
             var modifiers = new System.Collections.Generic.List<byte>();
             for (int i = 0; i < parts.Length - 1; i++)
             {
-                byte modifier = parts[i] == "CTRL" ? (byte)17 : parts[i] == "SHIFT" ? (byte)16 : parts[i] == "ALT" ? (byte)18 : (byte)0;
+                byte modifier = parts[i] == "CTRL" || parts[i] == "CONTROL" ? (byte)17 : parts[i] == "SHIFT" ? (byte)16 : parts[i] == "ALT" ? (byte)18 : parts[i] == "WIN" ? (byte)91 : (byte)0;
                 if (modifier == 0 || modifiers.Contains(modifier))
                     return new ToolResult(false, new { reason = "Недопустимый модификатор." });
                 modifiers.Add(modifier);
             }
             int function;
             if (Regex.IsMatch(bare, "^[A-Z0-9]$")) vk = (byte)bare[0];
-            else if (bare.StartsWith("F") && Int32.TryParse(bare.Substring(1), out function) && function >= 1 && function <= 12)
+            else if (bare.StartsWith("NUMPAD") && Int32.TryParse(bare.Substring(6), out function) && function >= 0 && function <= 9)
+                vk = (byte)(96 + function);
+            else if (bare.StartsWith("F") && Int32.TryParse(bare.Substring(1), out function) && function >= 1 && function <= 24)
                 vk = (byte)(111 + function);
             else if (!Keys.TryGetValue(bare, out vk))
                 return new ToolResult(false, new { reason = "Неизвестная клавиша." });
             bool browser = IsBrowser(frame);
-            if (modifiers.Contains(18) && chord != "ALT+TAB" && chord != "ALT+LEFT" && chord != "ALT+RIGHT" && chord != "ALT+F4" ||
+            if (modifiers.Contains(91) && !new[] { "D", "E", "M", "TAB", "LEFT", "RIGHT", "UP", "DOWN", "HOME" }.Contains(bare) ||
+                modifiers.Contains(17) && modifiers.Contains(18) && (vk == 46 || vk == 27) ||
+                modifiers.Contains(17) && modifiers.Contains(16) && vk == 27 ||
+                browser && modifiers.Contains(17) && modifiers.Contains(16) && (bare == "I" || bare == "J" || bare == "C") ||
                 browser && ((modifiers.Contains(17) && bare == "V") ||
                     (modifiers.Contains(16) && bare == "INSERT")) ||
                 browser && vk >= 112 && vk <= 123 && vk != 116 && vk != 122)
                 return new ToolResult(false, new { reason = "Эта комбинация недоступна в текущем окне." });
             if (!InputAllowed(frame)) return new ToolResult(false, new { reason = "Окно недоступно для клавиатуры." });
             var focused = AutomationElement.FocusedElement;
+            if (vk == 46 && (focused == null || !Writable(focused, frame)))
+                return new ToolResult(false, new { reason = "Delete доступен только в редактируемом тексте. Удаление файлов требует отдельного решения человека." });
             if (focused == null || focused.Current.ProcessId != (int)frame.ProcessId || focused.Current.IsPassword ||
                 Private.IsMatch(focused.Current.Name ?? "")) return new ToolResult(false, new { reason = "Фокус находится вне безопасного поля." });
             foreach (int modifier in new[] {16,17,18,91,92})
@@ -260,7 +270,7 @@ namespace BigButton
 
         static bool IsBrowser(Frame frame)
         {
-            return Regex.IsMatch(frame.Application ?? "", @"^(chrome|msedge|firefox|brave|opera|vivaldi)$", RegexOptions.IgnoreCase);
+            return Regex.IsMatch(frame.Application ?? "", @"^(chrome|msedge|firefox|brave|opera|vivaldi|browser)$", RegexOptions.IgnoreCase);
         }
 
         // Classic native text controls may expose Edit through UI Automation
